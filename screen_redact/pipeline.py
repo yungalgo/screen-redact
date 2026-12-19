@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -93,6 +94,7 @@ class ScreenRedactor:
         self._held: dict[Box, int] = {}
         self._last_text_sig: tuple[tuple[int, int, int, int, str], ...] | None = None
         self._last_cls_spans: list[TextSpan] = []
+        self.last_stats: dict[str, float | int] = {}
 
     def reset(self):
         self.detector.reset()
@@ -100,6 +102,7 @@ class ScreenRedactor:
         self._held.clear()
         self._last_text_sig = None
         self._last_cls_spans = []
+        self.last_stats = {}
 
     def warm(self):
         """Prime all GPU graphs/sessions and verify synthetic redaction before capture opens."""
@@ -162,35 +165,54 @@ class ScreenRedactor:
             raise ValueError("Input must be 8-bit BGR")
         height, width = frame.shape[:2]
 
+        t0 = time.perf_counter()
         regions = self.detector(frame)
+        t1 = time.perf_counter()
         lines = self.recognizer(frame, regions)
+        t2 = time.perf_counter()
         if len(lines) != len(regions):
             raise ValueError("Incomplete OCR recognition")
 
         ordered = order_lines(lines, width, height)
 
         spans = scan_screen_floor(ordered, blocklist=self.blocklist)
+        cls_reused = 0
         if self.classifier is not None and ordered:
             sig = tuple((ln.region.x, ln.region.y, ln.region.w, ln.region.h, ln.text) for ln in ordered)
             if sig == self._last_text_sig:
                 cls_spans = self._last_cls_spans
+                cls_reused = 1
             else:
                 cls_spans = self.classifier(ordered, width, height)
                 self._last_text_sig = sig
                 self._last_cls_spans = cls_spans
             spans.extend(cls_spans)
+        t3 = time.perf_counter()
+
+        # Numeric-only telemetry (zero screen text ever recorded).
+        self.last_stats = {
+            "dirty_tiles": self.detector.last_dirty_tiles,
+            "regions": len(regions),
+            "lines": len(ordered),
+            "spans": len(spans),
+            "cls_reused": cls_reused,
+            "det_ms": round((t1 - t0) * 1000.0, 1),
+            "rec_ms": round((t2 - t1) * 1000.0, 1),
+            "cls_ms": round((t3 - t2) * 1000.0, 1),
+        }
         return ordered, spans
 
     def __call__(self, frame: np.ndarray) -> Masks:
         height, width = frame.shape[:2]
         ordered, spans = self.scan_lines(frame)
 
+        # Fail closed if the detector found substantial text (>= 5 lines) yet OCR couldn't
+        # read a single line reliably; allow empty wallpapers/photos with 0 detected text.
         if (
-            not any(ln.text and ln.confidence > 0.5 for ln in ordered)
+            len(ordered) >= 5
+            and not any(ln.text and ln.confidence > 0.5 for ln in ordered)
             and cv2.norm(frame, np.broadcast_to(frame[0, 0], frame.shape), cv2.NORM_INF) != 0
         ):
-            # Flat fills are valid between inputs/resolutions; textured frames with zero
-            # readable text fail closed.
             raise ValueError("No readable text on a nonuniform image")
 
         decision = spans_to_masks(ordered, spans, width, height)

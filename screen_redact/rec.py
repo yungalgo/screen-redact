@@ -204,7 +204,7 @@ class Recognizer:
 
     def __call__(self, bgr: np.ndarray, regions: Sequence[Region]) -> list[OcrLine]:
         height, width = bgr.shape[:2]
-        if len(regions) > 512:
+        if len(regions) > 1024:
             raise ValueError("Too many text regions")
 
         parent_tiles: list[tuple[Region, list[Region]]] = [

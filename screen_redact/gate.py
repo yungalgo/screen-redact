@@ -143,6 +143,8 @@ class Gate:
         self.failures = 0
         self.expired = 0
         self.peak_slots = 0
+        self._in_flight = 0
+        self.last_error_type = ""
         self._ended = False
         self._cancel = False
         self._started = Event()
@@ -154,6 +156,12 @@ class Gate:
         if prepare is not None and (not self._started.wait(30) or not self._usable):
             self.close()
             raise RuntimeError("Analyzer preparation failed before capture")
+
+    @property
+    def pending_work(self) -> int:
+        """Number of distinct unanalyzed/in-flight frames currently queued for the worker."""
+        with self._cv:
+            return len(self._work) + self._in_flight
 
     def submit(self, pixels: bytes | None, captured_ns: int | None = None):
         """A missing or malformed image gets a black slot. A full queue stops input."""
@@ -214,6 +222,8 @@ class Gate:
                     job.failure = "expired"
                     self.expired += 1
                     continue
+                self._in_flight = 1
+            err_type = ""
             try:
                 original = np.frombuffer(job.original, np.uint8).reshape(self._shape)
                 verdict = self._scan(original)
@@ -226,10 +236,12 @@ class Gate:
                 )
                 boxes = verdict.boxes
                 error = ""
-            except Exception:  # noqa: BLE001 — fail closed to black without leaking screen text
-                # Never forward exception text; it could contain screen content.
+            except Exception as exc:  # noqa: BLE001 — fail closed to black without leaking screen text
+                # Never forward exception text; only store exception class name.
                 output, boxes, error = None, (), "scan_error"
+                err_type = type(exc).__name__
             with self._cv:
+                self._in_flight = 0
                 if self._cancel:
                     return
                 job.result, job.boxes, job.failure = output, boxes, error
@@ -237,6 +249,8 @@ class Gate:
                 job.cost = job.ready - start
                 self.analyzed += 1
                 self.failures += bool(error)
+                if err_type:
+                    self.last_error_type = err_type
                 if (
                     job.ready > job.expires
                     and len(self._work) > 1

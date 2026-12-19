@@ -86,11 +86,19 @@ def stream_dshow(
     *,
     capture_fps: int = 60,
     noise_tol: int = 8,
+    max_pending: int = 2,
 ):
-    """Capture via OpenCV CAP_DSHOW with noise-tolerant frame dedup into fail-closed Gate."""
+    """Capture via OpenCV CAP_DSHOW with noise-tolerant dedup & fail-closed movement backpressure.
+
+    When heavy scrolling/dragging produces distinct frames faster than full-screen GPU scanning,
+    holding the last already-checked frame while `gate.pending_work >= max_pending` smoothly
+    adapts frame rate (e.g. 30 -> 15-20 fps during rapid motion) instead of overflowing the
+    buffer and flashing solid black. Zero unchecked pixels can ever pass Gate.
+    """
     stopping = Event()
     errors: SimpleQueue[str] = SimpleQueue()
     counts: Counter[str] = Counter()
+    capture_stats = {"held_repeat": 0, "static_dedup": 0, "submitted_new": 0}
 
     mask_fill = _parse_rgb_to_bgr("SCREEN_REDACT_MASK_RGB", (34, 30, 26))
     mask_border = _parse_rgb_to_bgr("SCREEN_REDACT_MASK_BORDER_RGB", (80, 72, 64))
@@ -137,10 +145,17 @@ def stream_dshow(
                         prev_frame is not None
                         and cv2.norm(frame, prev_frame, cv2.NORM_INF) <= noise_tol
                     ):
+                        capture_stats["static_dedup"] += 1
+                        gate.submit(prev_bytes)
+                    elif prev_bytes is not None and gate.pending_work >= max_pending:
+                        # Worker already has a distinct frame queued; hold last verified frame
+                        # for 1 tick instead of flooding the queue past the hard deadline.
+                        capture_stats["held_repeat"] += 1
                         gate.submit(prev_bytes)
                     else:
                         prev_frame = frame.copy()
                         prev_bytes = frame.tobytes()
+                        capture_stats["submitted_new"] += 1
                         gate.submit(prev_bytes)
             except Exception as exc:  # noqa: BLE001 — surface capture failure type and black out
                 errors.put(type(exc).__name__)
@@ -152,13 +167,33 @@ def stream_dshow(
         thread.start()
         try:
             start = time.monotonic()
+            window_costs_ms: list[float] = []
             for packet in gate:
                 publisher.send(packet)
                 counts[packet.status] += 1
-                if packet.status != "checked" and counts[packet.status] == 1:
-                    print("Black output", packet.status, flush=True, file=sys.stderr)
-                if time.monotonic() - start >= 10:
-                    print(json.dumps(dict(counts)), flush=True)
+                if packet.status == "checked" and not packet.reused and packet.analysis_ns > 0:
+                    window_costs_ms.append(packet.analysis_ns / 1_000_000.0)
+                if packet.status != "checked" and counts[packet.status] in (1, 5, 25):
+                    diag = {
+                        "status": packet.status,
+                        "count": counts[packet.status],
+                        "error_type": gate.last_error_type,
+                        "pending": gate.pending_work,
+                        **scanner.last_stats,
+                    }
+                    print("Black output", json.dumps(diag), flush=True, file=sys.stderr)
+                if time.monotonic() - start >= 5:
+                    p50 = round(sorted(window_costs_ms)[len(window_costs_ms) // 2], 1) if window_costs_ms else 0.0
+                    p95 = round(sorted(window_costs_ms)[int(len(window_costs_ms) * 0.95)], 1) if window_costs_ms else 0.0
+                    report = {
+                        **dict(counts),
+                        "p50_ms": p50,
+                        "p95_ms": p95,
+                        **capture_stats,
+                        **scanner.last_stats,
+                    }
+                    print(json.dumps(report), flush=True)
+                    window_costs_ms.clear()
                     start = time.monotonic()
             reason = errors.get() if not errors.empty() else "closed"
             raise RuntimeError("Capture stopped (" + reason + ")")

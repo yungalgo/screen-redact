@@ -225,3 +225,37 @@ class BufferTests(unittest.TestCase):
         pending.join(timeout=1)
         self.assertFalse(pending.is_alive())
         self.assertEqual(outputs, [])
+
+    def test_backpressure_sample_and_hold_prevents_movement_blackouts(self):
+        # Simulate slow 70ms full-screen movement at 30fps (33ms period) behind a 350ms buffer.
+        # With pending_work >= 2 backpressure holding the last verified frame, ZERO frames expire!
+        def slow_scan(_):
+            sleep(0.07)
+            return COVER
+
+        with Gate(slow_scan, width=2, height=2, delay_ms=350, fps=30) as gate:
+            prev = None
+            held = 0
+
+            def producer():
+                nonlocal prev, held
+                for i in range(18):
+                    frame = bytes([i % 250 + 1]) * 12
+                    if prev is not None and gate.pending_work >= 2:
+                        held += 1
+                        gate.submit(prev)
+                    else:
+                        prev = frame
+                        gate.submit(frame)
+                    sleep(0.033)
+                gate.end()
+
+            t = Thread(target=producer, daemon=True)
+            t.start()
+            outputs = list(gate)
+            t.join(timeout=2)
+
+        self.assertEqual(len(outputs), 18)
+        self.assertGreater(held, 0)
+        self.assertTrue(all(o.status == "checked" for o in outputs))
+        self.assertTrue(all(o.boxes == COVER.boxes for o in outputs))

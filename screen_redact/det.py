@@ -103,12 +103,14 @@ class Detector:
         # Dedicated sessions per fixed shape so cuDNN never re-searches on shape switches.
         self.tile1_session = _make_session()
         self.tile2_session = _make_session() if device == "cuda" else self.tile1_session
+        self.tile4_session = _make_session() if device == "cuda" else self.tile1_session
         self.full_session = _make_session() if device == "cuda" else self.tile1_session
         self.input_name = self.tile1_session.get_inputs()[0].name
         self.thresh = thresh
         self.box_thresh = box_thresh
         self.unclip_ratio = unclip_ratio
         self.noise_tol = noise_tol
+        self.last_dirty_tiles = 0
         self.reset()
 
     def reset(self):
@@ -116,6 +118,7 @@ class Detector:
         self._tile_boxes: dict[int, list[Region]] = {}
         self.tiles_run = 0
         self.tiles_skipped = 0
+        self.last_dirty_tiles = 0
 
     def prime(self):
         self.tile1_session.run(
@@ -124,6 +127,9 @@ class Detector:
         if self.device == "cuda":
             self.tile2_session.run(
                 None, {self.input_name: np.zeros((2, 3, _TILE_H, _TILE_W), dtype=np.float32)}
+            )
+            self.tile4_session.run(
+                None, {self.input_name: np.zeros((4, 3, _TILE_H, _TILE_W), dtype=np.float32)}
             )
             self.full_session.run(
                 None, {self.input_name: np.zeros((1, 3, 1440, 2560), dtype=np.float32)}
@@ -177,7 +183,26 @@ class Detector:
     def _detect_tiles(self, tile_views: list[np.ndarray], indices: list[int]):
         i = 0
         while i < len(indices):
-            if i + 1 < len(indices) and self.device == "cuda":
+            rem = len(indices) - i
+            if rem >= 4 and self.device == "cuda":
+                chunk = indices[i : i + 4]
+                blob = cv2.dnn.blobFromImages(
+                    [tile_views[idx] for idx in chunk],
+                    scalefactor=1.0 / 127.5,
+                    mean=(127.5, 127.5, 127.5),
+                    swapRB=False,
+                    crop=False,
+                )
+                (out,) = self.tile4_session.run(None, {self.input_name: blob})
+                for slot, idx in enumerate(chunk):
+                    tx, ty, tw, th = _TILES_1440P[idx]
+                    self._tile_boxes[idx] = self._postprocess(
+                        out[slot, 0], tw, th, ox=tx, oy=ty
+                    )
+                    self._tile_pixels[idx] = tile_views[idx].copy()
+                self.tiles_run += 4
+                i += 4
+            elif rem >= 2 and self.device == "cuda":
                 a, b = indices[i], indices[i + 1]
                 blob = cv2.dnn.blobFromImages(
                     [tile_views[a], tile_views[b]],
@@ -216,6 +241,7 @@ class Detector:
     def __call__(self, bgr: np.ndarray) -> list[Region]:
         h, w = bgr.shape[:2]
         if (w, h) != (2560, 1440):
+            self.last_dirty_tiles = 1
             tensor = self._preprocess_one(bgr)
             (out,) = self.tile1_session.run(None, {self.input_name: tensor})
             return sorted(self._postprocess(out[0, 0], w, h), key=lambda p: (p.y, p.x))
@@ -234,7 +260,8 @@ class Detector:
             else:
                 dirty.append(idx)
 
-        if len(dirty) >= 7:
+        self.last_dirty_tiles = len(dirty)
+        if len(dirty) >= 10:
             self.tiles_run += 16
             tensor = self._preprocess_one(bgr)
             (out,) = self.full_session.run(None, {self.input_name: tensor})
