@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
@@ -19,6 +20,29 @@ from .encoding import (
 )
 from .ordering import split_spatial_panes
 from .types import OcrLine, TextSpan
+
+_METRIC_LITERAL_RE = re.compile(
+    r"^\d+(?:\.\d+)?\s*(?:ms|s|fps|hz|ghz|mhz|gb|mb|kb|tb|px|%|x\d+)$",
+    re.IGNORECASE,
+)
+_DIFFSTAT_BAR_RE = re.compile(r"^[|\s\d]*[+\-]{3,}[|\s\d+\-]*$")
+
+
+def _is_non_pii_ui_artifact(raw: str, full_line: str) -> bool:
+    """Reject tiny standalone UI cursor/icon blobs, pure telemetry units, and git diffstat bars.
+
+    Applied ONLY to neural Ettin2D hits (never to deterministic floor/blocklist/retro_prefix).
+    """
+    clean = raw.strip()
+    if not clean:
+        return True
+    # Standalone 1-2 char OCR blobs (mouse pointer arrows, bullets, checkboxes, corner glyphs).
+    # Typed 1-2 char secret prefixes are still caught retroactively by SessionLedger.retro_prefix!
+    if len(clean) <= 2 and len(full_line.strip()) <= 2:
+        return True
+    if _METRIC_LITERAL_RE.fullmatch(clean):
+        return True
+    return bool(_DIFFSTAT_BAR_RE.fullmatch(clean))
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -57,7 +81,9 @@ class Ettin2DClassifier:
         self.threshold = float(
             threshold if threshold is not None else meta.get("threshold", 0.35)
         )
-        self.threshold_keep = float(meta.get("threshold_keep", max(0.15, self.threshold * 0.55)))
+        self.threshold_keep = float(
+            max(0.30, self.threshold * 0.85, min(self.threshold, meta.get("threshold_keep", 0.30)))
+        )
         self.buckets = tuple(int(b) for b in meta.get("buckets", DEFAULT_BUCKETS))
         self._pane_cache: OrderedDict[tuple, list[tuple[int, int, int, float]]] = OrderedDict()
         self._active_line_keys: set[tuple[int, int, str]] = set()
@@ -218,6 +244,9 @@ class Ettin2DClassifier:
             for local_li, s, e, score in raw_local:
                 global_li = idx_group[local_li]
                 ln = lines[global_li]
+                raw_text = ln.text[s:e]
+                if _is_non_pii_ui_artifact(raw_text, ln.text):
+                    continue
                 lkey = (ln.region.x >> 5, ln.region.y >> 5, ln.text)
                 was_active = lkey in self._active_line_keys
                 if score >= self.threshold or (was_active and score >= self.threshold_keep):

@@ -123,7 +123,7 @@ def main():
     parser.add_argument("--out-dir", required=True, help="Directory for redacted PNGs + audit JSON")
     parser.add_argument("--delay-ms", type=int, default=0, help="Override lookahead buffer ms (0=settings.json)")
     parser.add_argument("--max-seconds", type=float, default=65.0, help="Hard capture wall-clock timeout")
-    parser.add_argument("--noise-tol", type=int, default=8)
+    parser.add_argument("--noise-tol", type=int, default=12)
     parser.add_argument("--max-pending", type=int, default=2)
     args = parser.parse_args()
 
@@ -158,9 +158,11 @@ def main():
             "blackouts": 0,
             "statuses": Counter(),
             "box_counts": [],
-            "box_flips": 0,
+            "box_count_flips": 0,
+            "box_geom_flips": 0,
             "costs_ms": [],
             "last_boxes": None,
+            "last_box_count": None,
         }
     )
     # Keep redacted frames in RAM for post-run independent OCR audit (capped cleanly)
@@ -268,8 +270,11 @@ def main():
                     st["checked"] += 1
                     n_boxes = len(packet.boxes)
                     st["box_counts"].append(n_boxes)
+                    if st["last_box_count"] is not None and n_boxes != st["last_box_count"]:
+                        st["box_count_flips"] += 1
+                    st["last_box_count"] = n_boxes
                     if st["last_boxes"] is not None and packet.boxes != st["last_boxes"]:
-                        st["box_flips"] += 1
+                        st["box_geom_flips"] += 1
                     st["last_boxes"] = packet.boxes
                     if not packet.reused and packet.analysis_ns > 0:
                         st["costs_ms"].append(packet.analysis_ns / 1_000_000.0)
@@ -307,7 +312,23 @@ def main():
     clean_missing_by_scene: dict[str, Counter] = defaultdict(Counter)
     audited_counts: Counter[str] = Counter()
 
-    for scene, fidx, bgr, boxes, (dbg_lines, dbg_spans, dbg_stats) in audit_frames:
+    # Choose evenly spaced indices per scene to save PNGs across the full timeline (start/mid/end)!
+    scene_indices: dict[str, list[int]] = defaultdict(list)
+    for idx_af, (sc, _fidx, _bgr, _boxes, _dbg) in enumerate(audit_frames):
+        scene_indices[sc].append(idx_af)
+    save_indices: set[int] = set()
+    for sc, idxs in scene_indices.items():
+        if not idxs:
+            continue
+        k = 6 if sc in ("HIL_SCENE_4", "HIL_SCENE_5") else 2
+        if len(idxs) <= k:
+            save_indices.update(idxs)
+        else:
+            for j in range(k):
+                pos = round(j * (len(idxs) - 1) / max(1, k - 1))
+                save_indices.add(idxs[pos])
+
+    for idx_af, (scene, fidx, bgr, boxes, (dbg_lines, dbg_spans, dbg_stats)) in enumerate(audit_frames):
         arr = np.frombuffer(bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
         audit_det.reset()
         regions = audit_det(arr)
@@ -331,13 +352,9 @@ def main():
             if ocr_fold(clean_tok) not in folded_full:
                 clean_missing_by_scene[scene][clean_tok] += 1
 
-        # Save representative PNGs (always save any leaked frame + up to 3 samples per scene,
-        # 5 samples for Scene 4 typing & Scene 5 scrolling)
-        max_save = 5 if scene in ("HIL_SCENE_4", "HIL_SCENE_5") else 2
-        if frame_leaks or saved_counts[scene] < max_save:
+        if frame_leaks or idx_af in save_indices:
             saved_counts[scene] += 1
             tag = f"{scene}_f{fidx:03d}" + ("_LEAK" if frame_leaks else "")
-            # Save clean redacted output at half-res (1280x720) + debug overlay at half-res
             small = cv2.resize(arr, (1280, 720), interpolation=cv2.INTER_AREA)
             cv2.imwrite(str(out_dir / f"{tag}_redacted.png"), small)
             dbg_img = render_debug_overlay(
@@ -376,7 +393,8 @@ def main():
             "clean_missing": dict(clean_missing_by_scene[sname]),
             "box_count_min": min(bcounts) if bcounts else 0,
             "box_count_max": max(bcounts) if bcounts else 0,
-            "box_flips": st["box_flips"],
+            "box_count_flips": st["box_count_flips"],
+            "box_geom_flips": st["box_geom_flips"],
             "p50_ms": p50,
             "p95_ms": p95,
         }

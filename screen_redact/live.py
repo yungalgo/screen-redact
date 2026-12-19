@@ -87,7 +87,7 @@ def stream_dshow(
     delay_ms: int,
     *,
     capture_fps: int = 60,
-    noise_tol: int = 8,
+    noise_tol: int = 12,
     max_pending: int = 2,
     debug_overlay: bool = False,
 ):

@@ -145,3 +145,48 @@ def test_ledger_bidirectional_bridging_kills_1frame_ocr_miss_with_zero_ghost_tra
     assert len(m2.boxes) == 1  # bridged seamlessly across 1-frame OCR miss!
     assert len(m3.boxes) == 1
     assert len(m4.boxes) == 0  # zero ghost box once window closes!
+
+
+def test_ledger_confirms_scrolling_medium_score_secret_and_stabilizes_static_jitter():
+    ledger = SessionLedger(thr_lock=0.75, thr_soft=0.35)
+    # Phone number scrolls 40px upward between frames with score 0.55 (medium): must confirm!
+    s1 = FrameAnalysis(
+        1, 2560, 1440,
+        (OcrLine(Region(100, 400, 220, 24), "415-555-0194", 0.99),),
+        (TextSpan(0, 0, 12, "ettin2d", 0.55),),
+        dirty_tiles=16,
+        stats={},
+    )
+    s2 = FrameAnalysis(
+        2, 2560, 1440,
+        (OcrLine(Region(100, 360, 220, 24), "415-555-0194", 0.99),),
+        (TextSpan(0, 0, 12, "ettin2d", 0.58),),
+        dirty_tiles=16,
+        stats={},
+    )
+    ledger.record(s1)
+    ledger.record(s2)
+    assert len(ledger.resolve(s1)) == 1
+    assert len(ledger.resolve(s2)) == 1
+
+    # Static box jitter (±2px) must stabilize to pixel-identical boxes!
+    j1 = FrameAnalysis(
+        3, 2560, 1440,
+        (OcrLine(Region(100, 360, 220, 24), "415-555-0194", 0.99),),
+        (TextSpan(0, 0, 12, "ettin2d", 0.90),),
+        dirty_tiles=1,
+        stats={},
+    )
+    j2 = FrameAnalysis(
+        4, 2560, 1440,
+        (OcrLine(Region(101, 360, 218, 24), "415-555-0194", 0.99),),
+        (TextSpan(0, 0, 12, "ettin2d", 0.90),),
+        dirty_tiles=1,
+        stats={},
+    )
+    ledger.record(j1)
+    ledger.record(j2)
+    m1, _ = resolve_analysis_to_boxes(ledger, j1, spans_to_masks)
+    m2, _ = resolve_analysis_to_boxes(ledger, j2, spans_to_masks)
+    assert m1.boxes == m2.boxes
+

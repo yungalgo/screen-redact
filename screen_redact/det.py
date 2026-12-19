@@ -68,7 +68,7 @@ class Detector:
         thresh: float = 0.28,
         box_thresh: float = 0.45,
         unclip_ratio: float = 1.6,
-        noise_tol: int = 8,
+        noise_tol: int = 12,
     ):
         if model.name != DET_MODEL:
             raise ValueError(f"Expected {DET_MODEL}, got {model.name}")
@@ -257,13 +257,19 @@ class Detector:
             view = bgr[ty : ty + th, tx : tx + tw]
             tile_views.append(view)
             prev = self._tile_pixels.get(idx)
-            if (
-                prev is not None
-                and cv2.norm(view, prev, cv2.NORM_INF) <= self.noise_tol
-            ):
-                self.tiles_skipped += 1
-            else:
-                dirty.append(idx)
+            if prev is not None:
+                max_diff = cv2.norm(view, prev, cv2.NORM_INF)
+                if max_diff <= self.noise_tol:
+                    self.tiles_skipped += 1
+                    continue
+                if max_diff <= 32:
+                    # Reject 1-5 pixel HDMI 4:2:2 chroma/quantization twinkles while immediately
+                    # catching any real text stroke or UI edit (>= 6 changed pixels or diff > 32).
+                    diff = cv2.absdiff(view, prev)
+                    if int(np.count_nonzero(diff.max(axis=2) > self.noise_tol)) < 6:
+                        self.tiles_skipped += 1
+                        continue
+            dirty.append(idx)
 
         self.last_dirty_tiles = len(dirty)
         if len(dirty) >= 10:

@@ -86,8 +86,8 @@ class SessionLedger:
     def __init__(
         self,
         *,
-        thr_lock: float = 0.45,
-        thr_soft: float = 0.25,
+        thr_lock: float = 0.75,
+        thr_soft: float = 0.35,
         min_ledger_chars: int = 6,
         max_retro_targets: int = 512,
         lookahead_window_frames: int = 90,
@@ -103,6 +103,7 @@ class SessionLedger:
         self._soft_hits: dict[str, set[int]] = {}  # folded_key -> set of frame_seqs
         self._retro_targets: deque[_RetroTarget] = deque(maxlen=max_retro_targets)
         self._confirmed_frame_boxes: deque[tuple[int, tuple[Box, ...]]] = deque(maxlen=160)
+        self._last_released_boxes: tuple[Box, ...] = ()
 
     def reset(self):
         with self._lock:
@@ -110,6 +111,7 @@ class SessionLedger:
             self._soft_hits.clear()
             self._retro_targets.clear()
             self._confirmed_frame_boxes.clear()
+            self._last_released_boxes = ()
 
     @property
     def confirmed_count(self) -> int:
@@ -127,14 +129,25 @@ class SessionLedger:
         ln: OcrLine,
         span_box: Box,
         frame_seq: int,
+        *,
+        allow_global_ledger: bool = True,
     ):
         clean = _strip_cursor(raw_text)
         if not clean:
             return
         folded = ocr_fold(clean)
-        if len(clean) >= self.min_ledger_chars and sum(ch.isalnum() for ch in clean) >= 4:
+        words = clean.split()
+        # Only promote concise secret/PII values (<= 5 words: tokens, emails, phones, addresses,
+        # channel IDs, suites) into global session-wide propagation so accidental multi-word
+        # prose/log sentences never poison unrelated panes later.
+        if (
+            allow_global_ledger
+            and len(clean) >= self.min_ledger_chars
+            and sum(ch.isalnum() for ch in clean) >= 4
+            and len(words) <= 5
+        ):
             self._confirmed_strings[folded] = len(clean)
-        if len(clean) >= 4 and sum(ch.isalnum() for ch in clean) >= 3:
+        if len(clean) >= 4 and sum(ch.isalnum() for ch in clean) >= 3 and len(words) <= 5:
             self._retro_targets.append(_RetroTarget(frame_seq, ln.region, span_box, folded))
 
     def record(self, analysis: FrameAnalysis) -> None:
@@ -154,7 +167,7 @@ class SessionLedger:
                     self._add_confirmed_locked(raw, ln, sbox, seq)
                     frame_boxes.append(sbox)
                 elif sp.score >= self.thr_soft:
-                    key = f"{ln.region.x >> 5}:{ln.region.y >> 4}:{ocr_fold(raw)}"
+                    key = ocr_fold(_strip_cursor(raw))
                     seen = self._soft_hits.setdefault(key, set())
                     seen.add(seq)
                     cutoff = seq - self.lookahead_window_frames
@@ -220,8 +233,8 @@ class SessionLedger:
             if self._is_authoritative(sp):
                 _add_span(sp.line_index, sp.start, sp.end, sp.source, sp.score)
             elif sp.score >= self.thr_soft:
-                key = f"{ln.region.x >> 5}:{ln.region.y >> 4}:{ocr_fold(raw)}"
-                if key in soft_confirmed_keys or ocr_fold(_strip_cursor(raw)) in confirmed_set:
+                key = ocr_fold(_strip_cursor(raw))
+                if key in soft_confirmed_keys or key in confirmed_set:
                     _add_span(sp.line_index, sp.start, sp.end, sp.source, sp.score)
 
         # 2. Enforce monotonic session-wide consistency across every line on screen!
@@ -330,12 +343,66 @@ class SessionLedger:
         return merge_nearby_boxes([*current_boxes, *extra])
 
 
+    def stabilize_boxes(self, analysis: FrameAnalysis, current_boxes: tuple[Box, ...]) -> tuple[Box, ...]:
+        """Eliminate 1-6px static mask-edge jitter without ever shrinking a box or creating ghost trails."""
+        if not current_boxes or analysis.dirty_tiles > 4:
+            with self._lock:
+                self._last_released_boxes = current_boxes
+            return current_boxes
+
+        w, h = analysis.width, analysis.height
+        with self._lock:
+            prev_boxes = self._last_released_boxes
+
+        if not prev_boxes:
+            with self._lock:
+                self._last_released_boxes = current_boxes
+            return current_boxes
+
+        stabilized: list[Box] = []
+        for cur in current_boxes:
+            cx, cy, cw, ch = cur
+            cr, cb = cx + cw, cy + ch
+            matched = None
+            for pb in prev_boxes:
+                px, py, pw, ph = pb
+                pr, pb_bot = px + pw, py + ph
+                if (
+                    abs(cx - px) <= 10
+                    and abs(cy - py) <= 8
+                    and abs(cr - pr) <= 14
+                    and abs(cb - pb_bot) <= 8
+                ):
+                    matched = pb
+                    break
+            if matched is None:
+                stabilized.append(cur)
+            else:
+                px, py, pw, ph = matched
+                pr, pb_bot = px + pw, py + ph
+                # Reuse exact previous box when it already covers `cur`; otherwise expand cleanly
+                # so we NEVER shrink a mask and eliminate 1-4px coordinate jitter.
+                if px <= cx and py <= cy and pr >= cr and pb_bot >= cb:
+                    stabilized.append(matched)
+                else:
+                    nx0 = max(0, min(px, cx))
+                    ny0 = max(0, min(py, cy))
+                    nx1 = min(w, max(pr, cr))
+                    ny1 = min(h, max(pb_bot, cb))
+                    stabilized.append((nx0, ny0, nx1 - nx0, ny1 - ny0))
+
+        final = merge_nearby_boxes(stabilized)
+        with self._lock:
+            self._last_released_boxes = final
+        return final
+
+
 def resolve_analysis_to_boxes(
     ledger: SessionLedger,
     analysis: FrameAnalysis,
     spans_to_masks_fn,
 ) -> tuple[Masks, list[TextSpan]]:
-    """Helper combining SessionLedger.resolve + bidirectional bridging for Gate release-time painting."""
+    """Helper combining SessionLedger.resolve + bidirectional bridging + static stabilization."""
     resolved_spans = ledger.resolve(analysis)
     masks = spans_to_masks_fn(
         analysis.ordered,
@@ -344,6 +411,7 @@ def resolve_analysis_to_boxes(
         analysis.height,
     )
     bridged = ledger.bridged_boxes(analysis, masks.boxes)
-    if bridged != masks.boxes:
-        masks = Masks(bridged)
+    stabilized = ledger.stabilize_boxes(analysis, bridged)
+    if stabilized != masks.boxes:
+        masks = Masks(stabilized)
     return masks, resolved_spans
