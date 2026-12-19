@@ -51,7 +51,7 @@ def evaluate_span_metrics(
     amp_dtype = torch.bfloat16 if device.type == "cuda" and torch.cuda.is_bf16_supported() else torch.float16
 
     for rec in records:
-        lines, gt_spans = record_to_ordered_lines(rec, augment_rng=None)
+        lines, gt_spans, _ig_spans = record_to_ordered_lines(rec, augment_rng=None)
         width, height = int(rec["width"]), int(rec["height"])
         encoded = encode_screen_lines(lines, width, height, tokenizer, special_ids)
         n = len(encoded.input_ids)
@@ -70,7 +70,7 @@ def evaluate_span_metrics(
                 src = win.source_positions[valid]
                 probs[src] = np.maximum(probs[src], win_probs[valid])
 
-        cached.append((lines, gt_spans, encoded, probs))
+        cached.append((lines, gt_spans, encoded, probs, str(rec.get("app", rec.get("source", "unknown")))))
 
     sweep: list[dict] = []
     for thr in thresholds:
@@ -81,8 +81,13 @@ def evaluate_span_metrics(
         clean_screen_fps = 0
         clean_lines = 0
         clean_line_fps = 0
+        per_app: dict[str, dict[str, int]] = {}
 
-        for lines, gt_spans, encoded, probs in cached:
+        for lines, gt_spans, encoded, probs, app_name in cached:
+            app_st = per_app.setdefault(
+                app_name,
+                {"gt": 0, "missed": 0, "clean_screens": 0, "clean_screen_fps": 0, "clean_lines": 0, "clean_line_fps": 0},
+            )
             pred_spans = probs_to_spans(lines, encoded, probs, threshold=thr, expand_subwords=True)
             pred_by_line: dict[int, list[tuple[int, int]]] = {}
             for sp in pred_spans:
@@ -91,22 +96,28 @@ def evaluate_span_metrics(
             has_any_gt = any(bool(s) for s in gt_spans)
             if not has_any_gt:
                 clean_screens += 1
+                app_st["clean_screens"] += 1
                 if pred_spans:
                     clean_screen_fps += 1
+                    app_st["clean_screen_fps"] += 1
 
             for li, line_gt in enumerate(gt_spans):
                 preds = pred_by_line.get(li, [])
                 if not line_gt:
                     clean_lines += 1
+                    app_st["clean_lines"] += 1
                     if preds:
                         clean_line_fps += 1
+                        app_st["clean_line_fps"] += 1
                     continue
                 for gs, ge, _ in line_gt:
                     total_gt += 1
+                    app_st["gt"] += 1
                     any_overlap = any(ps < ge and pe > gs for ps, pe in preds)
                     full_cover = any(ps <= gs and pe >= ge for ps, pe in preds)
                     if not any_overlap:
                         missed_gt += 1
+                        app_st["missed"] += 1
                     if not full_cover:
                         partial_leak_gt += 1
 
@@ -118,6 +129,16 @@ def evaluate_span_metrics(
                 "partial_leak_rate": partial_leak_gt / max(1, total_gt),
                 "clean_screen_fp_rate": clean_screen_fps / max(1, clean_screens),
                 "clean_line_fp_rate": clean_line_fps / max(1, clean_lines),
+                "per_app": {
+                    k: {
+                        "missed_rate": round(v["missed"] / max(1, v["gt"]), 4),
+                        "clean_screen_fp": round(v["clean_screen_fps"] / max(1, v["clean_screens"]), 4),
+                        "clean_line_fp": round(v["clean_line_fps"] / max(1, v["clean_lines"]), 4),
+                        "gt": v["gt"],
+                        "clean_screens": v["clean_screens"],
+                    }
+                    for k, v in sorted(per_app.items())
+                },
             }
         )
 
@@ -158,8 +179,9 @@ def train(args: argparse.Namespace):
             attn_implementation="sdpa" if device.type == "cuda" else "eager",
         ).to(device)
 
+    train_paths = [args.data / "train.jsonl", *args.extra_train]
     train_ds = ScreenPIIDataset(
-        args.data / "train.jsonl",
+        train_paths,
         tokenizer,
         max_length=args.max_length,
         augment=True,
@@ -227,11 +249,16 @@ def train(args: argparse.Namespace):
             mask = batch["attention_mask"].to(device, non_blocking=True)
             boxes = batch["bboxes"].to(device, non_blocking=True)
             labels = batch["labels"].to(device, non_blocking=True)
+            s_weights = batch["sample_weights"].to(device, non_blocking=True)
 
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
                 logits = model(ids, mask, boxes)
                 loss = recall_weighted_focal_bce(
-                    logits, labels, pos_weight=args.pos_weight, gamma=args.focal_gamma
+                    logits,
+                    labels,
+                    pos_weight=args.pos_weight,
+                    gamma=args.focal_gamma,
+                    sample_weights=s_weights,
                 ) / args.grad_accum
 
             scaler.scale(loss).backward()
@@ -308,14 +335,15 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="Checkpoint output directory")
     parser.add_argument("--backbone", type=str, default=DEFAULT_BACKBONE)
     parser.add_argument("--resume", type=Path, default=None, help="Optional checkpoint dir to fine-tune from")
+    parser.add_argument("--extra-train", type=Path, action="append", default=[], help="Extra JSONL files (e.g. mined hard negatives or Stage A replay)")
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--grad-accum", type=int, default=2)
-    parser.add_argument("--lr", type=float, default=5e-5)
+    parser.add_argument("--lr", type=float, default=3e-5)
     parser.add_argument("--max-length", type=int, default=2048)
     parser.add_argument("--coord-dim", type=int, default=64)
     parser.add_argument("--dropout", type=float, default=0.1)
-    parser.add_argument("--pos-weight", type=float, default=8.0)
+    parser.add_argument("--pos-weight", type=float, default=2.5)
     parser.add_argument("--focal-gamma", type=float, default=1.5)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--eval-limit", type=int, default=None)

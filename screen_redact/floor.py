@@ -23,6 +23,7 @@ _SECRET_PREFIX_RE = re.compile(
     (?<![A-Za-z0-9_])
     (?:
         sk-(?:proj-|live-|test-|ant-[A-Za-z0-9_-]{2,}-)?[A-Za-z0-9_-]{16,}
+        | sk_(?:live|test)_[A-Za-z0-9]{16,}
         | pk_(?:live|test)_[A-Za-z0-9]{16,}
         | rk_(?:live|test)_[A-Za-z0-9]{16,}
         | whsec_[A-Za-z0-9]{16,}
@@ -126,6 +127,7 @@ def scan_line_floor(
     text: str,
     *,
     blocklist: Sequence[str] = (),
+    redact_home_paths: bool = False,
 ) -> list[TextSpan]:
     """Return unambiguous deterministic PII/secret spans on a single OCR line."""
     if not text:
@@ -158,10 +160,11 @@ def scan_line_floor(
     for m in _EMAIL_RE.finditer(text):
         spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:email", 1.0))
 
-    for m in _HOME_PATH_USER_RE.finditer(text):
-        user = m.group(1)
-        if user.casefold() not in _SAFE_HOME_USERS:
-            spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:home_user", 1.0))
+    if redact_home_paths:
+        for m in _HOME_PATH_USER_RE.finditer(text):
+            user = m.group(1)
+            if user.casefold() not in _SAFE_HOME_USERS:
+                spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:home_user", 1.0))
 
     for m in _CARD_CANDIDATE_RE.finditer(text):
         raw = m.group(0).strip(" -")
@@ -188,6 +191,7 @@ def scan_screen_floor(
     lines: Sequence[OcrLine],
     *,
     blocklist: Sequence[str] = (),
+    redact_home_paths: bool = False,
 ) -> list[TextSpan]:
     """Run deterministic floor across XY-cut ordered screen lines (including multi-line PEM blocks)."""
     spans: list[TextSpan] = []
@@ -209,6 +213,13 @@ def scan_screen_floor(
                 in_pem_block = False
             continue
 
-        spans.extend(scan_line_floor(i, text, blocklist=blocklist))
+        spans.extend(
+            scan_line_floor(
+                i,
+                text,
+                blocklist=blocklist,
+                redact_home_paths=redact_home_paths,
+            )
+        )
 
     return spans

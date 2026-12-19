@@ -468,3 +468,10 @@ class IdentityFactory:
             return full_value
         cut = self.rng.randint(2, min(n - 1, max(3, n // 2 + 2)))
         return full_value[:cut]
+
+
+class IdentityPool(IdentityFactory):
+    """Convenience seed-initialized split-disjoint IdentityFactory."""
+
+    def __init__(self, split: str, seed: int = 2026):
+        super().__init__(split, random.Random(seed))

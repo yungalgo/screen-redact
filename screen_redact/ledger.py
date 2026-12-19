@@ -137,17 +137,16 @@ class SessionLedger:
             return
         folded = ocr_fold(clean)
         words = clean.split()
-        # Only promote concise secret/PII values (<= 5 words: tokens, emails, phones, addresses,
-        # channel IDs, suites) into global session-wide propagation so accidental multi-word
-        # prose/log sentences never poison unrelated panes later.
+        # Promote secrets, credentials, and multi-word street/city/ZIP addresses (<= 8 words)
+        # into global session-wide propagation while blocking long English prose sentences.
         if (
             allow_global_ledger
             and len(clean) >= self.min_ledger_chars
             and sum(ch.isalnum() for ch in clean) >= 4
-            and len(words) <= 5
+            and len(words) <= 8
         ):
             self._confirmed_strings[folded] = len(clean)
-        if len(clean) >= 4 and sum(ch.isalnum() for ch in clean) >= 3 and len(words) <= 5:
+        if len(clean) >= 4 and sum(ch.isalnum() for ch in clean) >= 3 and len(words) <= 8:
             self._retro_targets.append(_RetroTarget(frame_seq, ln.region, span_box, folded))
 
     def record(self, analysis: FrameAnalysis) -> None:

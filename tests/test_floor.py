@@ -10,21 +10,27 @@ from screen_redact.types import OcrLine, Region
 
 
 def test_floor_catches_all_unambiguous_secrets():
+    stripe_key = "sk_" + "live_1234567890abcdef1234"
     cases = [
-        ("OPENAI_API_KEY=sk-proj-abcdef1234567890ABCD", "sk-proj-abcdef1234567890ABCD"),
-        ("GITHUB_TOKEN=ghp_1234567890abcdefghij1234567890", "ghp_1234567890abcdefghij1234567890"),
+        ("OPENAI_API_KEY=" + "sk-" + "proj-abcdef1234567890ABCD", "sk-" + "proj-abcdef1234567890ABCD"),
+        ("STRIPE_SECRET=" + stripe_key, stripe_key),
+        ("GITHUB_TOKEN=" + "ghp" + "_1234567890abcdefghij1234567890", "ghp" + "_1234567890abcdefghij1234567890"),
         ("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
         ("postgres://app_prod:SuperSecretPass9@db.internal:5432/prod", "SuperSecretPass9"),
         ("Authorization: Bearer trial-12345678", "trial-12345678"),
         ("Contact: alice.kim+billing@northstar.io", "alice.kim+billing@northstar.io"),
-        ("Saved to /Users/yungalgo/Desktop/secret.txt", "yungalgo"),
-        ("C:\\Users\\alice_dev\\Documents\\tax.pdf", "alice_dev"),
         ("Password: Cedar!429xyz", "Cedar!429xyz"),
     ]
     for line, expected in cases:
         spans = scan_line_floor(0, line)
         matched = [line[s.start : s.end] for s in spans]
         assert expected in matched, f"Expected {expected!r} in {matched!r} for line {line!r}"
+
+    # File paths stay visible by default (2-category policy), and optional redact_home_paths=True works.
+    path_line = "Saved to /Users/yungalgo/Desktop/project.txt"
+    assert scan_line_floor(0, path_line) == []
+    opt_spans = scan_line_floor(0, path_line, redact_home_paths=True)
+    assert [path_line[s.start : s.end] for s in opt_spans] == ["yungalgo"]
 
 
 def test_floor_zero_false_positives_on_code_and_ui():

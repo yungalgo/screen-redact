@@ -175,13 +175,14 @@ def recall_weighted_focal_bce(
     logits: torch.Tensor,
     labels: torch.Tensor,
     *,
-    pos_weight: float = 8.0,
+    pos_weight: float = 2.5,
     gamma: float = 1.5,
+    sample_weights: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Asymmetric recall-weighted focal BCE ignoring labels == -100.
 
-    Penalizes missed PII tokens ~pos_weight times harder than false alarms while
-    focal modulation focuses gradient capacity on hard negatives (SHAs, UUIDs, PascalCase).
+    Supports optional per-sample weights (B,) so Pass-2 mined hard negatives can be
+    cleanly upweighted without duplicating training records.
     """
     valid = labels >= 0
     if not valid.any():
@@ -195,4 +196,7 @@ def recall_weighted_focal_bce(
     pt = torch.where(v_targets > 0.5, probs, 1.0 - probs)
     focal = (1.0 - pt).clamp(min=1e-6).pow(gamma)
     weights = torch.where(v_targets > 0.5, float(pos_weight), 1.0)
+    if sample_weights is not None:
+        sw = sample_weights.to(logits.device, dtype=torch.float32).unsqueeze(-1).expand_as(labels)
+        weights = weights * sw[valid]
     return (weights * focal * bce).mean()

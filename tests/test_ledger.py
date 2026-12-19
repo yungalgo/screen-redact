@@ -190,3 +190,24 @@ def test_ledger_confirms_scrolling_medium_score_secret_and_stabilizes_static_jit
     m2, _ = resolve_analysis_to_boxes(ledger, j2, spans_to_masks)
     assert m1.boxes == m2.boxes
 
+    # 6-word street+city+state+ZIP address MUST also lock into SessionLedger (caught in HIL Run #2!)
+    addr = "890 Oakridge Blvd, Austin, TX 78701"
+    a_full = FrameAnalysis(
+        5, 2560, 1440,
+        (OcrLine(Region(100, 500, 420, 24), addr, 0.99),),
+        (TextSpan(0, 0, len(addr), "ettin2d", 0.92),),
+        dirty_tiles=1,
+        stats={},
+    )
+    a_later = FrameAnalysis(
+        6, 2560, 1440,
+        (OcrLine(Region(100, 200, 420, 24), addr, 0.99),),
+        (),
+        dirty_tiles=16,
+        stats={},
+    )
+    ledger.record(a_full)
+    ledger.record(a_later)
+    r_later = ledger.resolve(a_later)
+    assert len(r_later) == 1 and r_later[0].source == "ledger"
+
