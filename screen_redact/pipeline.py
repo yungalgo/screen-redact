@@ -91,11 +91,15 @@ class ScreenRedactor:
         self.blocklist = load_blocklist(blocklist_path)
         self._hold_frames = max(0, int(hold_frames))
         self._held: dict[Box, int] = {}
+        self._last_text_sig: tuple[tuple[int, int, int, int, str], ...] | None = None
+        self._last_cls_spans: list[TextSpan] = []
 
     def reset(self):
         self.detector.reset()
         self.recognizer.reset()
         self._held.clear()
+        self._last_text_sig = None
+        self._last_cls_spans = []
 
     def warm(self):
         """Prime all GPU graphs/sessions and verify synthetic redaction before capture opens."""
@@ -167,7 +171,14 @@ class ScreenRedactor:
 
         spans = scan_screen_floor(ordered, blocklist=self.blocklist)
         if self.classifier is not None and ordered:
-            spans.extend(self.classifier(ordered, width, height))
+            sig = tuple((ln.region.x, ln.region.y, ln.region.w, ln.region.h, ln.text) for ln in ordered)
+            if sig == self._last_text_sig:
+                cls_spans = self._last_cls_spans
+            else:
+                cls_spans = self.classifier(ordered, width, height)
+                self._last_text_sig = sig
+                self._last_cls_spans = cls_spans
+            spans.extend(cls_spans)
         return ordered, spans
 
     def __call__(self, frame: np.ndarray) -> Masks:
