@@ -153,7 +153,11 @@ class ScreenRedactor:
             self.classifier = None
 
         self.blocklist = load_blocklist(blocklist_path)
-        self.ledger = SessionLedger()
+        cls_thr = self.classifier.threshold if self.classifier is not None else 0.35
+        self.ledger = SessionLedger(
+            thr_lock=max(0.60, cls_thr + 0.25),
+            thr_soft=min(0.35, cls_thr),
+        )
         self._frame_seq = 0
         self._hold_frames = max(0, int(hold_frames))
         self._held: dict[Box, int] = {}
