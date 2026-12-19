@@ -105,6 +105,7 @@ def export_checkpoint(
             "bboxes": {0: batch_dim, 1: seq_dim},
         },
         opset_version=opset,
+        dynamo=True,
         external_data=False,
     )
     # Keep IR version <= 10 so older ONNX Runtime releases (e.g., 1.20.2) load cleanly.
