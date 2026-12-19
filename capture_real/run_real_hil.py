@@ -126,8 +126,10 @@ def play_real_apps_sequence(plan: dict, *, hold_sec: float = 5.0) -> dict:
             finder_secrets = [x["text"] for x in items]
             _select_file_in_finder(mpath, fname)
             _toggle_quicklook()
-            time.sleep(hold_sec)
-            _toggle_quicklook()
+            try:
+                time.sleep(hold_sec)
+            finally:
+                _toggle_quicklook()
         finally:
             _close_finder_window(wid2)
     finally:

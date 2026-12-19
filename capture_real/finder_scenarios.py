@@ -109,8 +109,8 @@ def build_finder_sandbox(
 
     # Filename containing an email & a street address (visible right in Finder list/column view!)
     b3 = make_secret_bundle(pool, rng)
-    fn_email = f"receipt_{b3['email'][0]}.txt"
-    fn_addr = f"lease_{b3['street'][0].replace(' ', '_')}.txt"
+    fn_email = f"receipt {b3['email'][0]}.txt"
+    fn_addr = f"lease {b3['street'][0]}.txt"
     (mixed_dir / fn_email).write_text("Synthetic receipt placeholder.\n", encoding="utf-8")
     (mixed_dir / fn_addr).write_text("Synthetic lease placeholder.\n", encoding="utf-8")
 
@@ -167,8 +167,9 @@ def _select_file_in_finder(folder: Path, filename: str) -> None:
 
 
 def _toggle_quicklook() -> None:
-    run_applescript('tell application "System Events" to key code 49')  # Spacebar
-    time.sleep(0.55)
+    """Toggle real macOS Finder Quick Look via Spacebar (requires Accessibility for cmux)."""
+    run_applescript('tell application "System Events" to key code 49')
+    time.sleep(0.60)
 
 
 def capture_finder_batch(
@@ -225,12 +226,14 @@ def capture_finder_batch(
                 ql_clean = spec["clean_dir"]["quicklook_clean"][r % len(spec["clean_dir"]["quicklook_clean"])]
                 _select_file_in_finder(cpath, ql_clean)
                 _toggle_quicklook()
-                img_path, rel = writer.next_image_path("finder", split, "quicklook_clean")
-                capture_main_display(img_path, settle_sec=0.35)
-                entry = CaptureManifestEntry(rel, "finder", "quicklook_clean", split, "clean", [], ["PORT=8080"])
-                writer.record(entry)
-                entries.append(entry)
-                _toggle_quicklook()
+                try:
+                    img_path, rel = writer.next_image_path("finder", split, "quicklook_clean")
+                    capture_main_display(img_path, settle_sec=0.35)
+                    entry = CaptureManifestEntry(rel, "finder", "quicklook_clean", split, "clean", [], ["PORT=8080"])
+                    writer.record(entry)
+                    entries.append(entry)
+                finally:
+                    _toggle_quicklook()
             finally:
                 _close_finder_window(wid)
 
@@ -253,21 +256,23 @@ def capture_finder_batch(
                 for fname, items in spec["mixed_dir"]["quicklook_secrets"]:
                     _select_file_in_finder(mpath, fname)
                     _toggle_quicklook()
-                    img_path, rel = writer.next_image_path("finder", split, "quicklook_secret")
-                    capture_main_display(img_path, settle_sec=0.35)
-                    entry = CaptureManifestEntry(
-                        rel,
-                        "finder",
-                        "quicklook_secret",
-                        split,
-                        "mixed",
-                        items + list_inj,
-                        ["PORT=8080", "README.md"],
-                        {"file": fname},
-                    )
-                    writer.record(entry)
-                    entries.append(entry)
-                    _toggle_quicklook()
+                    try:
+                        img_path, rel = writer.next_image_path("finder", split, "quicklook_secret")
+                        capture_main_display(img_path, settle_sec=0.35)
+                        entry = CaptureManifestEntry(
+                            rel,
+                            "finder",
+                            "quicklook_secret",
+                            split,
+                            "mixed",
+                            items + list_inj,
+                            ["PORT=8080", "README.md"],
+                            {"file": fname},
+                        )
+                        writer.record(entry)
+                        entries.append(entry)
+                    finally:
+                        _toggle_quicklook()
             finally:
                 _close_finder_window(wid)
     finally:

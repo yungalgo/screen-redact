@@ -423,6 +423,9 @@ def capture_cmux_batch(
                     uniq_inj.append(item)
 
             actual_mode = "mixed" if uniq_inj else "clean"
+            if sess.window_ref:
+                _cmux_cmd("focus-window", "--window", sess.window_ref, check=False)
+            run_applescript('tell application "cmux" to activate')
             img_path, rel = writer.next_image_path("cmux", split, primary_agent)
             capture_main_display(img_path, settle_sec=0.38)
             entry = CaptureManifestEntry(

@@ -72,7 +72,7 @@ def _quit_maccy(timeout: float = 15.0) -> None:
 
 def _launch_maccy() -> None:
     subprocess.run(["open", "-a", "Maccy"], check=True, timeout=10)
-    time.sleep(1.5)
+    time.sleep(2.4)
 
 
 def recover_orphan_maccy_backup(
@@ -160,7 +160,8 @@ class MaccySwapGuard:
 
 def _pbcopy(text: str) -> None:
     subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True, timeout=5)
-    time.sleep(0.18)
+    # Maccy's default pasteboard poll interval is 0.5s; sleep slightly above it so every item lands!
+    time.sleep(0.58)
 
 
 def _read_maccy_popup_shortcut() -> tuple[int, list[str]]:
@@ -200,18 +201,39 @@ def open_maccy_popup() -> None:
     run_applescript(
         f'tell application "System Events" to key code {keycode} using {{{mod_clause}}}'
     )
-    time.sleep(0.45)
+    time.sleep(0.55)
+    # Fallback: if the frontmost app (e.g. cmux) swallowed the shortcut, click Maccy's menu-bar item!
+    n_win = run_applescript(
+        'tell application "System Events"\n'
+        '  if exists process "Maccy" then\n'
+        '    return count of windows of process "Maccy"\n'
+        '  end if\n'
+        '  return 0\n'
+        'end tell'
+    )
+    if n_win in ("", "0"):
+        run_applescript(
+            'tell application "System Events" to tell process "Maccy"\n'
+            '  try\n'
+            '    click menu bar item 1 of menu bar 2\n'
+            '  end try\n'
+            'end tell'
+        )
+        time.sleep(0.55)
 
 
 def close_maccy_popup() -> None:
     run_applescript('tell application "System Events" to key code 53')  # Escape
-    time.sleep(0.20)
+    time.sleep(0.25)
 
 
-def arrow_down_maccy(steps: int = 1) -> None:
+def arrow_down_maccy(steps: int = 1, *, wait_preview: bool = True) -> None:
     for _ in range(steps):
         run_applescript('tell application "System Events" to key code 125')  # Down arrow
-        time.sleep(0.28)
+        time.sleep(0.25)
+    if wait_preview:
+        # Allow Maccy's native floating preview popover (~1.5s default hover delay) to appear!
+        time.sleep(1.65)
 
 
 def build_maccy_batch_items(
@@ -280,7 +302,9 @@ def capture_maccy_batch(
     *,
     split: str,
     batches: int = 12,
-    rows_per_batch: int = 7,
+    rows_per_batch: int = 6,
+    batch_offset: int = 0,
+    on_before_open=None,
     dry_run: bool = False,
 ) -> list[CaptureManifestEntry]:
     """Capture real Maccy screenshots (floated over active background app) with atomic DB swap."""
@@ -288,7 +312,7 @@ def capture_maccy_batch(
 
     if dry_run:
         for b in range(batches):
-            mode = "clean" if (b % 2 == 0) else "mixed"
+            mode = "clean" if ((b + batch_offset) % 2 == 0) else "mixed"
             items, inj, anc = build_maccy_batch_items(pool, rng, mode=mode)
             for r in range(rows_per_batch):
                 _, rel = writer.next_image_path("maccy", split, f"{mode}_row")
@@ -309,19 +333,25 @@ def capture_maccy_batch(
                 MACCY_DIR.mkdir(parents=True, exist_ok=True)
                 _launch_maccy()
 
-            mode = "clean" if (b % 2 == 0) else "mixed"
+            mode = "clean" if ((b + batch_offset) % 2 == 0) else "mixed"
             items, inj, anc = build_maccy_batch_items(pool, rng, mode=mode)
             for text in items:
                 _pbcopy(text)
-            time.sleep(0.4)
+            time.sleep(0.6)
+
+            if on_before_open is not None:
+                on_before_open()
+                time.sleep(0.35)
 
             open_maccy_popup()
             try:
+                # Wait for initial selection's preview popover on row 0 too
+                time.sleep(1.5)
                 for r in range(rows_per_batch):
                     if r > 0:
-                        arrow_down_maccy(1)
+                        arrow_down_maccy(1, wait_preview=(r % 2 == 1))
                     img_path, rel = writer.next_image_path("maccy", split, f"{mode}_row")
-                    capture_main_display(img_path, settle_sec=0.32)
+                    capture_main_display(img_path, settle_sec=0.25)
                     entry = CaptureManifestEntry(
                         image=rel,
                         app="maccy",
@@ -330,7 +360,7 @@ def capture_maccy_batch(
                         mode=mode,
                         injected=inj,
                         clean_anchors=anc,
-                        meta={"batch": b, "row_index": r},
+                        meta={"batch": b + batch_offset, "row_index": r},
                     )
                     writer.record(entry)
                     entries.append(entry)

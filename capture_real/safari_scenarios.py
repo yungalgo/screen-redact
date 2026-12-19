@@ -42,8 +42,12 @@ PUBLIC_CLEAN_URLS: tuple[tuple[str, str], ...] = (
     ("huggingface", "https://huggingface.co/jhu-clsp/ettin-encoder-32m"),
     ("hackernews", "https://news.ycombinator.com/"),
     ("python_docs", "https://docs.python.org/3/library/re.html"),
+    ("python_docs_mid", "https://docs.python.org/3/library/re.html#module-contents"),
     ("wikipedia_ocr", "https://en.wikipedia.org/wiki/Optical_character_recognition"),
+    ("wikipedia_ocr_mid", "https://en.wikipedia.org/wiki/Optical_character_recognition#Techniques"),
     ("mdn_canvas", "https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API"),
+    ("mdn_fetch", "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API/Using_Fetch"),
+    ("github_trending", "https://github.com/explore"),
 )
 
 
@@ -350,6 +354,9 @@ class SafariWindowSession:
         safe_url = url.replace('"', '\\"')
         run_applescript(
             f'tell application "Safari"\n'
+            f'  activate\n'
+            f'  set index of window id {self.win_id} to 1\n'
+            f'  set bounds of window id {self.win_id} to {{0, 25, 2560, 1440}}\n'
             f'  set URL of current tab of window id {self.win_id} to "{safe_url}"\n'
             f'end tell'
         )
@@ -409,15 +416,6 @@ def capture_safari_batch(
         for idx in range(n_public):
             sub_name, pub_url = PUBLIC_CLEAN_URLS[idx % len(PUBLIC_CLEAN_URLS)]
             safari.navigate(pub_url, wait_sec=2.0)
-            if idx >= len(PUBLIC_CLEAN_URLS):
-                # Scroll down on second visit to capture mid-page content!
-                run_applescript(
-                    'tell application "System Events" to tell process "Safari"\n'
-                    '  key code 121\n'  # Page Down
-                    '  delay 0.3\n'
-                    '  key code 121\n'
-                    'end tell'
-                )
             img_path, rel = writer.next_image_path("safari", split, f"public_{sub_name}")
             capture_main_display(img_path, settle_sec=0.4)
             entry = CaptureManifestEntry(

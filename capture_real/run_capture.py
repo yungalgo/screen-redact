@@ -32,12 +32,13 @@ from .safari_scenarios import (
     render_safari_page,
 )
 
-# Default ~1,150 real 2560x1440 frames (~7-9 min total unattended macOS capture):
-#   train: ~820 frames | val: ~165 frames | test: ~165 frames
+# Default ~712 real 2560x1440 frames (~9-11 min total unattended macOS capture):
+#   train: ~496 frames (expands 12x -> ~5,500+ real-geometry Stage B graphs!)
+#   val:   ~108 frames | test: ~108 frames (strictly identity-disjoint)
 DEFAULT_PLAN: dict[str, dict[str, int]] = {
-    "train": {"cmux": 280, "safari": 200, "maccy_batches": 24, "maccy_rows": 7, "finder_rounds": 14},
-    "val":   {"cmux": 56,  "safari": 40,  "maccy_batches": 6,  "maccy_rows": 6, "finder_rounds": 4},
-    "test":  {"cmux": 56,  "safari": 40,  "maccy_batches": 6,  "maccy_rows": 6, "finder_rounds": 4},
+    "train": {"cmux": 180, "safari": 140, "maccy_batches": 16, "maccy_rows": 6, "finder_rounds": 10},
+    "val":   {"cmux": 36,  "safari": 28,  "maccy_batches": 4,  "maccy_rows": 5, "finder_rounds": 3},
+    "test":  {"cmux": 36,  "safari": 28,  "maccy_batches": 4,  "maccy_rows": 5, "finder_rounds": 3},
 }
 
 
@@ -95,9 +96,19 @@ def run_split(
                     )
                     cmux_bg.display_ansi_in_surface(sref, ansi, idx_s)
                 time.sleep(0.5)
+
+                def _focus_cmux_bg():
+                    from .cmux_scenarios import _cmux_cmd
+                    from .common import run_applescript
+
+                    if cmux_bg.window_ref:
+                        _cmux_cmd("focus-window", "--window", cmux_bg.window_ref, check=False)
+                    run_applescript('tell application "cmux" to activate')
+
                 res_a = capture_maccy_batch(
                     writer, pool, rng, split=split,
-                    batches=half_a, rows_per_batch=plan["maccy_rows"], dry_run=False,
+                    batches=half_a, rows_per_batch=plan["maccy_rows"], batch_offset=0,
+                    on_before_open=_focus_cmux_bg, dry_run=False,
                 )
                 total_maccy += len(res_a)
 
@@ -105,10 +116,25 @@ def run_split(
                 with _LocalSafariServer() as srv, SafariWindowSession() as saf_bg:
                     doc, _, _, _, _ = render_safari_page("cloud_console", pool, rng, mode="clean", dark=True)
                     srv.set_page("/bg.html", doc)
-                    saf_bg.navigate(f"http://127.0.0.1:{srv.port}/bg.html", wait_sec=0.7)
+                    url = f"http://127.0.0.1:{srv.port}/bg.html"
+                    saf_bg.navigate(url, wait_sec=0.7)
+
+                    def _focus_safari_bg():
+                        from .common import run_applescript
+
+                        if saf_bg.win_id:
+                            run_applescript(
+                                f'tell application "Safari"\n'
+                                f'  activate\n'
+                                f'  set index of window id {saf_bg.win_id} to 1\n'
+                                f'  set bounds of window id {saf_bg.win_id} to {{0, 25, 2560, 1440}}\n'
+                                f'end tell'
+                            )
+
                     res_b = capture_maccy_batch(
                         writer, pool, rng, split=split,
-                        batches=half_b, rows_per_batch=plan["maccy_rows"], dry_run=False,
+                        batches=half_b, rows_per_batch=plan["maccy_rows"], batch_offset=half_a,
+                        on_before_open=_focus_safari_bg, dry_run=False,
                     )
                     total_maccy += len(res_b)
 
