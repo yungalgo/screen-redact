@@ -53,8 +53,8 @@ def record_to_ordered_lines(
         raw_lines.append(OcrLine(Region(x, y, w, h), text, 0.99))
         raw_spans.append(spans)
 
-    # Apply the EXACT same XY-cut reading order used at live runtime!
-    ordered_lines = order_lines(raw_lines, width, height)
+    # Apply the EXACT same XY-cut reading order used at live runtime (JSONL lines are already logical lines).
+    ordered_lines = order_lines(raw_lines, width, height, merge_words=False)
     # Recover span alignment via region+text identity lookup (preserving duplicate order cleanly)
     buckets: dict[tuple[Region, str], list[list[tuple[int, int, str]]]] = {}
     for ln, sp in zip(raw_lines, raw_spans, strict=True):

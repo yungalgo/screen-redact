@@ -15,12 +15,18 @@ import random
 from dataclasses import dataclass, field
 
 from .hard_negatives import (
+    CLI_AGENT_HEADERS,
     EDITOR_TABS,
     MACCY_CLEAN_ENTRIES,
     MACOS_MENU_LEFT,
+    NAV_ITEMS,
+    TEST_MODULES,
+    WORKSPACE_NAMES,
     pick_code_lines,
     pick_terminal_lines,
+    random_build_tag,
     random_git_sha,
+    random_test_pass_lines,
     random_uuid,
 )
 from .identities import IdentityFactory
@@ -689,6 +695,307 @@ def _gen_secrets_dashboard(
     return panels, lines
 
 
+def _pick_labeled_secret(
+    factory: IdentityFactory,
+    rng: random.Random,
+) -> tuple[str, str, str]:
+    """Return (human_label, value, category) across all 12 core PII/secret categories."""
+    person = factory.person()
+    kind = rng.choice(
+        (
+            "email", "person_name", "phone", "street_address", "full_address",
+            "password", "card", "bank", "ssn", "otp", "api_key",
+            "access_token", "credential",
+        )
+    )
+    if kind == "email":
+        return rng.choice(("Email", "Email Address", "Contact Email")), person.email, "email"
+    if kind == "person_name":
+        return rng.choice(("Name", "Full Name", "Account Holder", "Customer")), person.full_name, "person_name"
+    if kind == "phone":
+        return rng.choice(("Phone", "Phone Number", "Mobile")), person.phone, "phone"
+    if kind == "street_address":
+        return rng.choice(("Address", "Street Address", "Billing Address")), f"{person.street}, {person.city_state_zip}", "street_address"
+    if kind == "full_address":
+        return rng.choice(("Shipping Address", "Address")), f"{person.street}, {person.unit}, {person.city_state_zip}", "street_address"
+    if kind == "password":
+        pw, _ = factory.secret("password")
+        return rng.choice(("Password", "Admin Password", "Passphrase")), pw, "password"
+    if kind == "card":
+        return rng.choice(("Card", "Card Number", "Payment Card")), person.card_number, "card_number"
+    if kind == "bank":
+        if rng.random() < 0.5:
+            return rng.choice(("Bank", "IBAN", "Payout IBAN")), person.iban, "iban"
+        return rng.choice(("Bank", "Bank Account", "Routing / Account")), f"{person.routing_num} / {person.account_num}", "bank_account"
+    if kind == "ssn":
+        return rng.choice(("Government Id", "Government ID", "SSN", "Tax ID", "National ID")), person.ssn, "ssn"
+    if kind == "otp":
+        otp, _ = factory.secret("otp")
+        return rng.choice(("OTP", "Verification Code", "2FA Code", "One-Time Code")), otp, "otp"
+    if kind == "api_key":
+        k, _ = factory.secret(rng.choice(("openai", "anthropic", "stripe", "google", "random_hyphen")))
+        return rng.choice(("API Key", "Api Key", "Secret Key")), k, "api_key"
+    if kind == "access_token":
+        k, _ = factory.secret(rng.choice(("github", "slack", "jwt", "hex32")))
+        return rng.choice(("Access Token", "Bearer Token", "Session Token")), k, "api_key"
+    cred, _ = factory.secret("credential")
+    return rng.choice(("Credential", "Service Credential", "Basic Auth")), cred, "credential"
+
+
+def _gen_cli_agent_terminal(
+    factory: IdentityFactory,
+    rng: random.Random,
+    width: int,
+    height: int,
+    theme: str,
+) -> tuple[list[DecorativePanel], list[SyntheticLine]]:
+    """Multi-pane CLI coding agent / multiplexer (sidebar + agent pane + right test pane).
+
+    Covers stacked 2-line terminal labels (`Password\\n→ ...`, `Government Id\\n000-...`,
+    `Card\\n→ 4242`), partial typing, fragmented values, AND clean agent control screens.
+    """
+    panels: list[DecorativePanel] = []
+    lines: list[SyntheticLine] = []
+
+    side_bg = (22, 24, 30) if theme == "dark" else (238, 240, 244)
+    pane_bg = (16, 18, 22) if theme == "dark" else (252, 253, 255)
+    tab_bg = (26, 29, 36) if theme == "dark" else (242, 244, 248)
+    border = (48, 54, 66) if theme == "dark" else (210, 214, 222)
+    fg = (224, 228, 236) if theme == "dark" else (28, 32, 40)
+    muted = (138, 146, 160) if theme == "dark" else (112, 120, 134)
+
+    side_w = rng.randint(230, 300)
+    mid_w = int((width - side_w) * rng.uniform(0.45, 0.56))
+    right_x = side_w + mid_w
+    right_w = width - right_x
+
+    panels.append(DecorativePanel(0, 0, side_w, height, side_bg, border=border))
+    panels.append(DecorativePanel(side_w, 0, mid_w, height, pane_bg, border=border))
+    panels.append(DecorativePanel(right_x, 0, right_w, height, pane_bg, border=border))
+    panels.append(DecorativePanel(side_w, 0, width - side_w, 72, tab_bg, border=border))
+
+    workspace = rng.choice(WORKSPACE_NAMES)
+    agent = rng.choice(CLI_AGENT_HEADERS)
+    mod = rng.choice(TEST_MODULES)
+    tag = random_build_tag(rng)
+
+    # Sidebar workspace list (clean single-word workspace names)
+    lines.append(_line_with_match(18, 48, workspace, [], max_w=side_w - 36, font_size=16, monospace=False, fg=fg))
+    lines.append(_line_with_match(18, 76, "/tmp", [], max_w=side_w - 36, font_size=14, monospace=True, fg=muted))
+    for i, ws in enumerate(rng.sample(WORKSPACE_NAMES, 3)):
+        lines.append(_line_with_match(18, 132 + i * 54, ws, [], max_w=side_w - 36, font_size=15, monospace=False, fg=muted))
+
+    # Top tabs & agent header
+    lines.append(_line_with_match(side_w + 20, 44, f"1  {rng.choice(('tmp', 'main', 'dev'))}", [], max_w=220, font_size=15, monospace=False, fg=fg))
+    lines.append(_line_with_match(right_x + 20, 44, f"2  {mod}", [], max_w=240, font_size=15, monospace=False, fg=fg))
+    lines.append(_line_with_match(side_w + 20, 96, f"{agent}   {workspace}   main", [], max_w=mid_w - 40, font_size=16, monospace=False, fg=fg))
+
+    # Clean activity lines above the inspection block
+    font_sz = rng.choice((15, 16, 18))
+    step = round(font_sz * 1.9)
+    y = 160 + rng.randint(0, 260)
+
+    lines.append(_line_with_match(side_w + 24, y, f"• Inspecting {mod.replace('_', ' ')} sample", [], max_w=mid_w - 220, font_size=font_sz, monospace=True, fg=fg))
+    lines.append(_line_with_match(side_w + mid_w - 210, y, tag, [], max_w=190, font_size=font_sz - 1, monospace=True, fg=muted))
+    y += step + 12
+
+    # 20% clean control, 80% labeled sensitive value (full, mid-typing partial, or fragmented!)
+    is_clean = rng.random() < 0.20
+    if is_clean:
+        lines.append(_line_with_match(side_w + 28, y, f"Route: src/{mod}/routes.ts", [], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=fg))
+        y += step
+        lines.append(_line_with_match(side_w + 28, y, f"Tag: {random_build_tag(rng)}   {random_build_tag(rng)}", [], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=fg))
+        y += step
+    else:
+        label, full_val, cat = _pick_labeled_secret(factory, rng)
+        shown_label = f"{label} ↓" if rng.random() < 0.35 else label
+        mode = rng.choices(("full", "partial", "fragment"), weights=(0.55, 0.30, 0.15), k=1)[0]
+        prefix = rng.choice(("→ ", "", "  ", "> "))
+        if mode == "full":
+            shown = full_val
+            lines.append(_line_with_match(side_w + 28, y, shown_label, [], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=muted))
+            y += round(font_sz * 1.55)
+            lines.append(_line_with_match(side_w + 28, y, f"{prefix}{shown}", [(shown, cat)], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=fg))
+            y += step
+        elif mode == "partial":
+            # WebPII / live typing state: 1 to N-1 chars under sensitive label
+            cut = rng.randint(1, max(1, min(len(full_val) - 1, 10)))
+            part = full_val[:cut]
+            lines.append(_line_with_match(side_w + 28, y, shown_label, [], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=muted))
+            y += round(font_sz * 1.55)
+            lines.append(_line_with_match(side_w + 28, y, f"{prefix}{part}", [(part, f"partial_{cat}")], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=fg))
+            y += step
+        else:
+            # Fragmented across 2 lines (e.g. half on line 1, half on line 2)
+            mid_pt = max(2, len(full_val) // 2)
+            p1, p2 = full_val[:mid_pt], full_val[mid_pt:]
+            lines.append(_line_with_match(side_w + 28, y, shown_label, [], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=muted))
+            y += round(font_sz * 1.55)
+            lines.append(_line_with_match(side_w + 28, y, f"{prefix}{p1}", [(p1, cat)], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=fg))
+            y += round(font_sz * 1.55)
+            lines.append(_line_with_match(side_w + 28, y, f"  {p2}", [(p2, cat)], max_w=mid_w - 60, font_size=font_sz, monospace=True, fg=fg))
+            y += step
+
+    lines.append(_line_with_match(side_w + 28, y + 6, "Source: fixtures/local.json", [], max_w=360, font_size=font_sz - 1, monospace=True, fg=muted))
+    lines.append(_line_with_match(side_w + 420, y + 6, "read only", [], max_w=160, font_size=font_sz - 1, monospace=True, fg=muted))
+
+    # Right pane: clean test suite output (heavy hard negatives!)
+    lines.append(_line_with_match(right_x + 24, 96, f"$ pnpm test --filter {workspace.lower()}", [], max_w=right_w - 48, font_size=font_sz, monospace=True, fg=fg))
+    ry = 148
+    for tline in random_test_pass_lines(rng, min(26, (height - 200) // (step + 4))):
+        lines.append(_line_with_match(right_x + 24, ry, tline, [], max_w=right_w - 48, font_size=font_sz, monospace=True, fg=fg))
+        ry += step + 4
+
+    return panels, lines
+
+
+def _gen_browser_workspace(
+    factory: IdentityFactory,
+    rng: random.Random,
+    width: int,
+    height: int,
+    theme: str,
+) -> tuple[list[DecorativePanel], list[SyntheticLine]]:
+    """Browser dashboard / search / URL bar with large-font inputs (full, partial, or clean control)."""
+    panels: list[DecorativePanel] = []
+    lines: list[SyntheticLine] = []
+
+    bar_bg = (30, 34, 42) if theme == "dark" else (242, 244, 248)
+    side_bg = (22, 25, 32) if theme == "dark" else (246, 248, 251)
+    card_bg = (26, 30, 38) if theme == "dark" else (255, 255, 255)
+    input_bg = (16, 18, 24) if theme == "dark" else (248, 250, 253)
+    border = (60, 66, 80) if theme == "dark" else (206, 212, 222)
+    fg = (232, 236, 242) if theme == "dark" else (24, 28, 36)
+    muted = (142, 150, 164) if theme == "dark" else (112, 120, 134)
+
+    # Top browser address bar
+    panels.append(DecorativePanel(0, 0, width, 64, bar_bg, border=border))
+    side_w = rng.randint(240, 320)
+    panels.append(DecorativePanel(0, 64, side_w, height - 64, side_bg, border=border))
+
+    workspace = rng.choice(WORKSPACE_NAMES)
+    lines.append(_line_with_match(40, 110, workspace, [], max_w=side_w - 60, font_size=24, monospace=False, fg=fg))
+    for i, nav in enumerate(rng.sample(NAV_ITEMS, 5)):
+        lines.append(_line_with_match(48, 190 + i * 76, nav, [], max_w=side_w - 60, font_size=22, monospace=False, fg=fg if i == 1 else muted))
+
+    surface = rng.choices(("search", "url_bar", "single_form", "clean"), weights=(0.30, 0.25, 0.25, 0.20), k=1)[0]
+    main_x = side_w + rng.randint(120, 380)
+    main_w = min(1300, width - main_x - 80)
+    main_y = rng.randint(220, 620)
+    big_font = rng.choice((24, 28, 32, 36))
+
+    if surface == "clean":
+        url = f"http://127.0.0.1:{rng.choice((3000, 8042, 8080))}/{workspace.lower()}/overview"
+        lines.append(_line_with_match(280, 18, url, [], max_w=1200, font_size=18, monospace=False, fg=muted))
+        panels.append(DecorativePanel(main_x, main_y, main_w, 96, input_bg, border=border))
+        clean_val = rng.choice((
+            random_build_tag(rng),
+            f"src/{rng.choice(TEST_MODULES)}/routes.ts",
+            f"refund {random_build_tag(rng)}",
+            f"{workspace} • {random_build_tag(rng)}",
+        ))
+        lines.append(_line_with_match(main_x + 24, main_y + 28, clean_val, [], max_w=main_w - 48, font_size=big_font, monospace=False, fg=fg))
+        lines.append(_line_with_match(main_x, main_y - 44, "Filter releases or source paths", [], max_w=600, font_size=18, monospace=False, fg=muted))
+        return panels, lines
+
+    label, full_val, cat = _pick_labeled_secret(factory, rng)
+    is_partial = rng.random() < 0.32
+    shown = full_val[: rng.randint(2, max(2, min(len(full_val) - 1, 10)))] if is_partial else full_val
+    eff_cat = f"partial_{cat}" if is_partial else cat
+
+    if surface == "url_bar":
+        # Sensitive value pasted/typed into browser URL query string (or centered URL preview box!)
+        host = rng.choice(("https://example.org/?q=", "https://app.internal.dev/search?query=", "https://portal.cloud.io/lookup?v="))
+        full_url = f"{host}{shown}"
+        if rng.random() < 0.5:
+            lines.append(_line_with_match(260, 16, full_url, [(shown, eff_cat)], max_w=width - 420, font_size=20, monospace=False, fg=fg))
+        else:
+            lines.append(_line_with_match(280, 18, "http://127.0.0.1:8080/workspace", [], max_w=800, font_size=18, monospace=False, fg=muted))
+            panels.append(DecorativePanel(main_x, main_y, main_w, 96, input_bg, border=border))
+            lines.append(_line_with_match(main_x + 20, main_y + 26, full_url, [(shown, eff_cat)], max_w=main_w - 40, font_size=big_font, monospace=False, fg=fg))
+    elif surface == "search":
+        lines.append(_line_with_match(280, 18, "http://127.0.0.1:8080/search", [], max_w=800, font_size=18, monospace=False, fg=muted))
+        lines.append(_line_with_match(main_x, main_y - 46, rng.choice(("Search", "Quick Lookup", f"Search {label}")), [], max_w=460, font_size=20, monospace=False, fg=muted))
+        panels.append(DecorativePanel(main_x, main_y, main_w, 96, input_bg, border=border))
+        lines.append(_line_with_match(main_x + 24, main_y + 26, shown, [(shown, eff_cat)], max_w=main_w - 48, font_size=big_font, monospace=False, fg=fg))
+        lines.append(_line_with_match(main_x, main_y + 124, f"Active release: {random_build_tag(rng)}   File: src/routes.ts", [], max_w=800, font_size=16, monospace=True, fg=muted))
+    else:
+        lines.append(_line_with_match(280, 18, "http://127.0.0.1:8080/access", [], max_w=800, font_size=18, monospace=False, fg=muted))
+        panels.append(DecorativePanel(main_x - 32, main_y - 96, main_w + 64, 290, card_bg, border=border))
+        lines.append(_line_with_match(main_x, main_y - 54, label, [], max_w=520, font_size=22, monospace=False, fg=fg))
+        panels.append(DecorativePanel(main_x, main_y, main_w, 92, input_bg, border=border))
+        lines.append(_line_with_match(main_x + 24, main_y + 24, shown, [(shown, eff_cat)], max_w=main_w - 48, font_size=big_font, monospace=False, fg=fg))
+        lines.append(_line_with_match(main_x, main_y + 118, f"Workspace: {workspace}   Build: {random_build_tag(rng)}", [], max_w=680, font_size=16, monospace=False, fg=muted))
+
+    return panels, lines
+
+
+def _gen_tab_sidebar_leak(
+    factory: IdentityFactory,
+    rng: random.Random,
+    width: int,
+    height: int,
+    theme: str,
+) -> tuple[list[DecorativePanel], list[SyntheticLine]]:
+    """Clean coding workspace where PII (human name, 6-digit OTP, email, etc.) appears in a tab or sidebar."""
+    panels: list[DecorativePanel] = []
+    lines: list[SyntheticLine] = []
+
+    side_bg = (22, 24, 30) if theme == "dark" else (238, 240, 244)
+    pane_bg = (16, 18, 22) if theme == "dark" else (252, 253, 255)
+    tab_bg = (26, 29, 36) if theme == "dark" else (242, 244, 248)
+    border = (48, 54, 66) if theme == "dark" else (210, 214, 222)
+    fg = (224, 228, 236) if theme == "dark" else (28, 32, 40)
+    muted = (138, 146, 160) if theme == "dark" else (112, 120, 134)
+
+    side_w = 270
+    mid_w = (width - side_w) // 2
+    right_x = side_w + mid_w
+    panels.append(DecorativePanel(0, 0, side_w, height, side_bg, border=border))
+    panels.append(DecorativePanel(side_w, 0, mid_w, height, pane_bg, border=border))
+    panels.append(DecorativePanel(right_x, 0, width - right_x, height, pane_bg, border=border))
+    panels.append(DecorativePanel(side_w, 0, width - side_w, 72, tab_bg, border=border))
+
+    person = factory.person()
+    otp, _ = factory.secret("otp")
+    api_key, _ = factory.secret(rng.choice(("openai", "github", "random_hyphen")))
+
+    leak_kind = rng.choice(("sidebar_name", "tab_otp", "tab_email", "sidebar_phone", "tab_secret"))
+    ws = rng.choice(WORKSPACE_NAMES)
+
+    if leak_kind == "sidebar_name":
+        lines.append(_line_with_match(18, 48, person.full_name, [(person.full_name, "person_name")], max_w=side_w - 30, font_size=16, monospace=False, fg=fg))
+        lines.append(_line_with_match(side_w + 24, 46, "1  tmp", [], max_w=160, font_size=15, monospace=False, fg=fg))
+    elif leak_kind == "tab_otp":
+        lines.append(_line_with_match(18, 48, ws, [], max_w=side_w - 30, font_size=16, monospace=False, fg=fg))
+        lines.append(_line_with_match(side_w + 24, 46, otp, [(otp, "otp")], max_w=180, font_size=15, monospace=False, fg=fg))
+    elif leak_kind == "tab_email":
+        lines.append(_line_with_match(18, 48, ws, [], max_w=side_w - 30, font_size=16, monospace=False, fg=fg))
+        lines.append(_line_with_match(side_w + 24, 46, person.email, [(person.email, "email")], max_w=360, font_size=15, monospace=False, fg=fg))
+    elif leak_kind == "sidebar_phone":
+        lines.append(_line_with_match(18, 48, person.phone, [(person.phone, "phone")], max_w=side_w - 30, font_size=15, monospace=False, fg=fg))
+        lines.append(_line_with_match(side_w + 24, 46, "1  main", [], max_w=160, font_size=15, monospace=False, fg=fg))
+    else:
+        lines.append(_line_with_match(18, 48, ws, [], max_w=side_w - 30, font_size=16, monospace=False, fg=fg))
+        lines.append(_line_with_match(side_w + 24, 46, api_key, [(api_key, "api_key")], max_w=420, font_size=15, monospace=True, fg=fg))
+
+    lines.append(_line_with_match(18, 76, "/tmp", [], max_w=side_w - 30, font_size=14, monospace=True, fg=muted))
+    lines.append(_line_with_match(side_w + 24, 96, f"{rng.choice(CLI_AGENT_HEADERS)}   {ws}   main", [], max_w=mid_w - 48, font_size=16, monospace=False, fg=fg))
+
+    # Clean code & tests fill the rest of both panes
+    y = 148
+    for ln in pick_code_lines(rng, 22):
+        if ln.strip():
+            lines.append(_line_with_match(side_w + 24, y, ln, [], max_w=mid_w - 48, font_size=15, monospace=True, fg=fg))
+        y += 30
+    ry = 148
+    for ln in random_test_pass_lines(rng, 22):
+        lines.append(_line_with_match(right_x + 24, ry, ln, [], max_w=width - right_x - 48, font_size=15, monospace=True, fg=fg))
+        ry += 30
+
+    return panels, lines
+
+
 def _gen_clean_coding(
     rng: random.Random,
     width: int,
@@ -703,6 +1010,8 @@ def _gen_clean_coding(
     extra_right = [
         (f"$ git rev-parse HEAD -> {random_git_sha(rng, 40)}", []),
         (f"request_id={random_uuid(rng)} status=200 latency=11.2ms", []),
+        (f"{random_build_tag(rng)}   {random_build_tag(rng)}   {random_build_tag(rng)}", []),
+        ("Source: fixtures/local.json   read only   src/routes.ts", []),
         ("CaptureCoordinator -> AppModel -> ScreenRedactor (2560x1440 @ 30fps)", []),
         ("Placeholder config: OPENAI_API_KEY=${OPENAI_API_KEY} DB_PASS=<set-in-env>", []),
     ]
@@ -718,12 +1027,15 @@ def _gen_clean_coding(
 
 
 LAYOUT_WEIGHTS = (
-    ("split_ide_terminal", 0.24),
-    ("maccy_clipboard", 0.16),
-    ("web_form", 0.20),
-    ("chat_notification", 0.12),
-    ("secrets_dashboard", 0.10),
-    ("clean_coding", 0.18),
+    ("cli_agent_terminal", 0.22),
+    ("browser_workspace", 0.18),
+    ("split_ide_terminal", 0.14),
+    ("maccy_clipboard", 0.12),
+    ("web_form", 0.10),
+    ("tab_sidebar_leak", 0.08),
+    ("chat_notification", 0.05),
+    ("secrets_dashboard", 0.05),
+    ("clean_coding", 0.06),
 )
 
 
@@ -738,14 +1050,20 @@ def generate_screen(
 ) -> SyntheticScreen:
     """Generate one complete labeled synthetic desktop screen."""
     width, height = rng.choices(((2560, 1440), (1920, 1080)), weights=(0.75, 0.25), k=1)[0]
-    theme = rng.choices(("dark", "light"), weights=(0.78, 0.22), k=1)[0]
+    theme = rng.choices(("dark", "light"), weights=(0.55, 0.45), k=1)[0]
     bg_color = (12, 14, 18) if theme == "dark" else (244, 245, 248)
 
     if layout is None:
         names, weights = zip(*LAYOUT_WEIGHTS, strict=True)
         layout = rng.choices(names, weights=weights, k=1)[0]
 
-    if layout == "split_ide_terminal":
+    if layout == "cli_agent_terminal":
+        panels, lines = _gen_cli_agent_terminal(factory, rng, width, height, theme)
+    elif layout == "browser_workspace":
+        panels, lines = _gen_browser_workspace(factory, rng, width, height, theme)
+    elif layout == "tab_sidebar_leak":
+        panels, lines = _gen_tab_sidebar_leak(factory, rng, width, height, theme)
+    elif layout == "split_ide_terminal":
         panels, lines = _gen_split_ide_terminal(factory, rng, width, height, theme)
     elif layout == "maccy_clipboard":
         panels, lines = _gen_maccy_clipboard(factory, rng, width, height, theme)

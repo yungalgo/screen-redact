@@ -12,9 +12,9 @@ import string
 from dataclasses import dataclass
 
 _FIRST_NAMES = (
-    "Aarav", "Abigail", "Adrian", "Aisha", "Akira", "Alejandro", "Alex", "Alice", "Amara",
-    "Amelia", "Amir", "Ananya", "Andre", "Andrea", "Andrew", "Anika", "Anna", "Anthony",
-    "Aria", "Arthur", "Astrid", "Audrey", "Beatriz", "Benjamin", "Bianca", "Blake", "Brandon",
+    "Aarav", "Abigail", "Ada", "Adrian", "Aisha", "Akira", "Alejandro", "Alex", "Alice", "Amara",
+    "Amelia", "Amir", "Ananya", "Andre", "Andrea", "Andrew", "Anika", "Anna", "Anthony", "Ari",
+    "Aria", "Arthur", "Astrid", "Audrey", "Ava", "Beatriz", "Ben", "Benjamin", "Bianca", "Blake", "Brandon",
     "Brianna", "Caleb", "Camila", "Carlos", "Carmen", "Caroline", "Carter", "Catherine", "Celine",
     "Charles", "Charlotte", "Chloe", "Christian", "Claire", "Clara", "Colin", "Connor", "Daisuke",
     "Daniel", "Daniela", "David", "Declan", "Devin", "Diana", "Diego", "Dominic", "Dylan",
@@ -315,12 +315,26 @@ class IdentityFactory:
         unit = f"{unit_kind}{unit_val}" if unit_kind == "#" else f"{unit_kind} {unit_val}"
 
         city, st, zipcode = r.choice(self.cities)
-        city_state_zip = f"{city}, {st} {zipcode}"
+        city_state_zip = (
+            f"{city}, {st} {zipcode}"
+            if r.random() < 0.72
+            else f"{city}, {st}"
+        )
 
         dob = f"{r.randint(1, 12):02d}/{r.randint(1, 28):02d}/{r.randint(1968, 2004)}"
-        ssn = f"{r.randint(101, 899):03d}-{r.randint(10, 99):02d}-{r.randint(1000, 9999):04d}"
+        if r.random() < 0.25:
+            # Include synthetic 000-XX-XXXX test/demo SSN format alongside standard SSNs & gov IDs
+            ssn = f"000-{r.randint(10, 99):02d}-{r.randint(1000, 9999):04d}"
+        elif r.random() < 0.85:
+            ssn = f"{r.randint(101, 899):03d}-{r.randint(10, 99):02d}-{r.randint(1000, 9999):04d}"
+        else:
+            ssn = f"{r.choice(('DL', 'ID', 'PP'))}-{r.randint(1000, 9999)}-{r.randint(1000, 9999)}"
 
-        card_raw = _luhn_complete(r.choice(("4242", "4532", "5425", "5105")), 16, r)
+        if r.random() < 0.25:
+            # Test-range 16-digit cards (like 4242 0000 0000 XXXX)
+            card_raw = f"{r.choice(('4242', '4111', '5555'))}00000000{r.randint(1000, 9999)}"
+        else:
+            card_raw = _luhn_complete(r.choice(("4242", "4532", "5425", "5105")), 16, r)
         card = (
             f"{card_raw[:4]} {card_raw[4:8]} {card_raw[8:12]} {card_raw[12:]}"
             if r.random() < 0.7
@@ -370,7 +384,7 @@ class IdentityFactory:
         kinds = (
             "openai", "anthropic", "github", "aws_key", "aws_secret", "google",
             "slack", "stripe", "jwt", "random_hyphen", "hex32", "password",
-            "otp", "webhook", "db_uri",
+            "otp", "webhook", "db_uri", "credential",
         )
         chosen = kind or r.choice(kinds)
 
@@ -404,9 +418,18 @@ class IdentityFactory:
         if chosen == "hex32":
             return self._rand_chars(hex_chars, r.choice((32, 40))), "hex_secret"
         if chosen == "password":
-            words = ("Cedar", "Orbit", "Quartz", "Flint", "Velvet", "Mango", "Spruce", "Kestrel", "Prism")
+            words = ("Cedar", "Orbit", "Quartz", "Flint", "Velvet", "Mango", "Spruce", "Kestrel", "Prism", "Silk", "Amber", "Slate")
             sym = r.choice(("!", "@", "#", "$", "_", "-"))
-            return f"{r.choice(words)}{sym}{r.randint(10, 999)}{self._rand_chars(alnum, r.randint(4, 8))}", "password"
+            sym2 = r.choice(("", "!", "#", "$", "@"))
+            return f"{r.choice(words)}{sym}{r.randint(10, 9999)}{self._rand_chars(alnum, r.randint(3, 7))}{sym2}{r.randint(0, 9)}", "password"
+        if chosen == "credential":
+            user = r.choice(("demo", "svc_ops", "app_user", "billing", "worker", "admin", "deploy", "client"))
+            secret_part = (
+                self._rand_chars(hex_chars, r.randint(10, 16))
+                if r.random() < 0.6
+                else self._rand_chars(alnum + "!@#_", r.randint(10, 16))
+            )
+            return f"{user}:{secret_part}", "credential"
         if chosen == "otp":
             return (
                 f"{r.randint(100000, 999999)}"

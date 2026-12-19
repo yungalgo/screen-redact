@@ -70,11 +70,15 @@ def build_split(
             )
 
             if use_real_ocr and detector is not None and recognizer is not None:
+                from screen_redact.ordering import order_lines
+
                 img, gt_boxes = render_screen_image(screen, draw_gt_boxes=False)
                 bgr = np.asarray(img)[:, :, ::-1].copy()
                 detector.reset()
                 regions = detector(bgr)
-                ocr_lines = recognizer(bgr, regions)
+                ocr_lines = order_lines(
+                    recognizer(bgr, regions), screen.width, screen.height, merge_words=True
+                )
                 screen = align_ocr_to_ground_truth(screen, ocr_lines, gt_boxes)
 
             if i < render_preview:

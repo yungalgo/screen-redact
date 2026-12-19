@@ -203,6 +203,52 @@ EMPTY_FORM_PLACEHOLDERS: tuple[tuple[str, str], ...] = (
     ("Password", "Enter password"),
 )
 
+# Hard-negative UI/build/config identifiers that look superficially token-like but are NOT PII.
+WORKSPACE_NAMES = (
+    "Harbor", "Cobalt", "Maple", "Prairie", "Orchard", "Summit", "Beacon", "Vertex",
+    "Canopy", "Quarry", "Ledger", "Anchor", "Drift", "Signal", "Studio", "Foundry",
+)
+
+NAV_ITEMS = (
+    "Overview", "Search", "Workspace", "Access", "Deployments", "Logs",
+    "Metrics", "Settings", "Docs", "Queues", "Billing", "Audit",
+)
+
+CLI_AGENT_HEADERS = (
+    "OpenAI Codex", "Claude Code", "oh-my-pi", "Antigravity CLI", "Cursor Agent",
+)
+
+TEST_MODULES = (
+    "refund_queue", "billing_sync", "auth_router", "capture_gate", "tile_cache",
+    "session_store", "webhook_relay", "audit_stream", "search_index", "onboarding",
+)
+
+
+def random_build_tag(rng: random.Random) -> str:
+    kind = rng.randrange(6)
+    if kind == 0:
+        return f"build-{rng.randint(100000, 999999)}"
+    if kind == 1:
+        return f"release-v{rng.randint(1, 9)}.{rng.randint(0, 29)}"
+    if kind == 2:
+        return f"v{rng.randint(1, 5)}.{rng.randint(0, 19)}.{rng.randint(0, 9)}-rc{rng.randint(1, 5)}"
+    if kind == 3:
+        return f"retry_after={rng.choice((30, 60, 120, 300, 600))}"
+    if kind == 4:
+        return f"localhost:{rng.choice((3000, 5173, 8000, 8042, 8080, 9000))}"
+    return f"pr-{rng.randint(100, 9999)}"
+
+
+def random_test_pass_lines(rng: random.Random, count: int) -> list[str]:
+    mod = rng.choice(TEST_MODULES)
+    kinds = ("schema", "unit", "cache", "request", "parser", "handler", "codec", "router")
+    out: list[str] = []
+    start_num = rng.randint(1, 25)
+    for i in range(count):
+        k = kinds[(start_num + i) % len(kinds)]
+        out.append(f"PASS src/{mod}/{k}_{start_num + i}.test.ts ({rng.randint(8, 85)} ms)")
+    return out
+
 
 def random_git_sha(rng: random.Random, length: int = 40) -> str:
     return "".join(rng.choice("0123456789abcdef") for _ in range(length))

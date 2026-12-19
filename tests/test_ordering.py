@@ -1,5 +1,5 @@
-from screen_redact.ordering import order_lines
-from screen_redact.types import OcrLine, Region
+from screen_redact.ordering import merge_same_row_lines, order_lines
+from screen_redact.types import CharSpan, OcrLine, Region
 
 
 def test_split_pane_xy_cut_keeps_left_and_right_panes_contiguous():
@@ -46,3 +46,19 @@ def test_same_row_label_and_value_stay_left_to_right():
     ordered = [ln.text for ln in order_lines(compact, 2560, 1440)]
     assert ordered == ["Email", "alice@example.io", "Phone", "(415) 555-0192"]
     assert len(order_lines(lines, 1920, 1080)) == 4
+
+
+def test_merge_same_row_words_rejoins_large_browser_font_boxes():
+    # Simulates PP-OCRv5_det splitting large Safari text into individual word boxes
+    words = [
+        OcrLine(Region(739, 646, 66, 36), "142", 1.0, tuple(CharSpan(739 + i * 22, 739 + (i + 1) * 22) for i in range(3))),
+        OcrLine(Region(806, 644, 145, 43), "Example", 1.0, tuple(CharSpan(806 + i * 20, 806 + (i + 1) * 20) for i in range(7))),
+        OcrLine(Region(948, 645, 92, 43), "Way,", 1.0, tuple(CharSpan(948 + i * 23, 948 + (i + 1) * 23) for i in range(4))),
+        OcrLine(Region(1040, 643, 107, 44), "Test", 1.0, tuple(CharSpan(1040 + i * 26, 1040 + (i + 1) * 26) for i in range(4))),
+        OcrLine(Region(1126, 643, 96, 46), "City", 1.0, tuple(CharSpan(1126 + i * 24, 1126 + (i + 1) * 24) for i in range(4))),
+    ]
+    merged = merge_same_row_lines(words)
+    assert len(merged) == 1
+    assert merged[0].text == "142 Example Way, Test City"
+    assert len(merged[0].char_spans) == len(merged[0].text)
+    assert merged[0].region.x == 739 and merged[0].region.right == 1222

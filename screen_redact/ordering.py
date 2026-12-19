@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from .types import OcrLine, Region
+from .types import CharSpan, OcrLine, Region
 
 
 def _find_widest_gap(
@@ -150,7 +150,72 @@ def order_regions(
     return top_bar + ordered_body + bot_bar
 
 
-def order_lines(lines: Sequence[OcrLine], screen_w: int, screen_h: int) -> list[OcrLine]:
+def merge_same_row_lines(
+    lines: Sequence[OcrLine],
+    *,
+    max_gap_ratio: float = 1.15,
+    min_y_overlap: float = 0.55,
+) -> list[OcrLine]:
+    """Rejoin adjacent same-row word detections (common on large browser fonts) into logical lines.
+
+    Preserves exact per-character CharSpans (inserting a synthetic space span across the inter-word
+    gap) so downstream floor rules (e.g. spaced 16-digit cards) and Ettin-32M see whole lines
+    instead of newline-broken words, without merging across pane gutters or table columns.
+    """
+    if len(lines) <= 1:
+        return list(lines)
+
+    out: list[OcrLine] = []
+    for nxt in lines:
+        if not nxt.text:
+            continue
+        if out:
+            prev = out[-1]
+            pr, nr = prev.region, nxt.region
+            min_h = min(pr.h, nr.h)
+            max_h = max(pr.h, nr.h)
+            iy = min(pr.bottom, nr.bottom) - max(pr.y, nr.y)
+            gap = nr.x - pr.right
+            same_row = (
+                iy >= min_y_overlap * min_h
+                and abs(pr.cy - nr.cy) <= 0.35 * max_h
+                and -int(0.5 * max_h) <= gap <= int(max_gap_ratio * max_h)
+                and nr.x >= pr.x
+            )
+            if same_row:
+                merged_region = pr.include(nr)
+                merged_text = f"{prev.text} {nxt.text}"
+                n1, n2 = len(prev.text), len(nxt.text)
+                merged_conf = (prev.confidence * n1 + nxt.confidence * n2) / max(1, n1 + n2)
+                if (
+                    prev.char_spans
+                    and nxt.char_spans
+                    and len(prev.char_spans) == n1
+                    and len(nxt.char_spans) == n2
+                ):
+                    sx0 = min(pr.right, nr.x)
+                    sx1 = max(sx0 + 1, nr.x)
+                    merged_spans = (
+                        *prev.char_spans,
+                        CharSpan(sx0, sx1),
+                        *nxt.char_spans,
+                    )
+                else:
+                    merged_spans = ()
+                out[-1] = OcrLine(merged_region, merged_text, float(merged_conf), merged_spans)
+                continue
+        out.append(nxt)
+    return out
+
+
+def order_lines(
+    lines: Sequence[OcrLine],
+    screen_w: int,
+    screen_h: int,
+    *,
+    merge_words: bool = True,
+) -> list[OcrLine]:
     """Return a new list of OcrLines in column-aware XY-cut reading order."""
     order = order_regions([ln.region for ln in lines], screen_w, screen_h)
-    return [lines[i] for i in order]
+    ordered = [lines[i] for i in order]
+    return merge_same_row_lines(ordered) if merge_words else ordered
