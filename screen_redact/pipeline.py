@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import time
+from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -23,6 +24,70 @@ from .ordering import order_lines
 from .rec import REC_MODEL, Recognizer
 from .types import Box, OcrLine, TextSpan
 
+# Fold common OCR character confusables when propagating a flagged secret across duplicate windows/popups.
+_OCR_FOLD_TABLE = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
+
+
+def _ocr_fold(text: str) -> str:
+    return text.translate(_OCR_FOLD_TABLE).casefold()
+
+
+def propagate_flagged_spans(
+    lines: Sequence[OcrLine],
+    spans: Sequence[TextSpan],
+    *,
+    min_chars: int = 6,
+) -> list[TextSpan]:
+    """Propagate any flagged sensitive value (>= min_chars) to all duplicate occurrences on screen.
+
+    Guarantees cross-window consistency: if a token/address/secret is redacted in a clipboard list,
+    terminal, or browser tab, every identical (or 0/O, 1/l OCR-confusable) copy in a preview
+    popover or split pane on the same frame is also redacted.
+    """
+    if not spans or len(lines) <= 1:
+        return list(spans)
+
+    folded_needles: list[tuple[str, int]] = []
+    seen_needles: set[str] = set()
+    for sp in spans:
+        if not (0 <= sp.line_index < len(lines)):
+            continue
+        raw = lines[sp.line_index].text[sp.start : sp.end].strip()
+        if len(raw) < min_chars:
+            continue
+        # Require at least some alphanumeric content so pure punctuation bars never propagate.
+        if sum(ch.isalnum() for ch in raw) < 4:
+            continue
+        key = _ocr_fold(raw)
+        if key not in seen_needles:
+            seen_needles.add(key)
+            folded_needles.append((key, len(raw)))
+
+    if not folded_needles:
+        return list(spans)
+
+    existing_by_line: dict[int, list[tuple[int, int]]] = {}
+    for sp in spans:
+        existing_by_line.setdefault(sp.line_index, []).append((sp.start, sp.end))
+
+    out = list(spans)
+    for li, ln in enumerate(lines):
+        if len(ln.text) < min_chars:
+            continue
+        haystack = _ocr_fold(ln.text)
+        covered = existing_by_line.get(li, ())
+        for needle, raw_len in folded_needles:
+            pos = 0
+            while True:
+                idx = haystack.find(needle, pos)
+                if idx == -1:
+                    break
+                end = idx + raw_len
+                if not any(s <= idx and e >= end for s, e in covered):
+                    out.append(TextSpan(li, idx, end, "propagated", 1.0))
+                pos = idx + raw_len
+    return out
+
 
 def spans_to_masks(
     lines: Sequence[OcrLine],
@@ -30,8 +95,8 @@ def spans_to_masks(
     width: int,
     height: int,
     *,
-    unreadable_conf: float = 0.45,
-    unreadable_min_chars: int = 4,
+    unreadable_conf: float = 0.35,
+    unreadable_min_chars: int = 8,
 ) -> Masks:
     """Convert flagged TextSpans + multi-char unreadable OCR lines into clean merged pixel Masks."""
     raw_boxes: list[Box] = []
@@ -95,6 +160,12 @@ class ScreenRedactor:
         self._last_text_sig: tuple[tuple[int, int, int, int, str], ...] | None = None
         self._last_cls_spans: list[TextSpan] = []
         self.last_stats: dict[str, float | int] = {}
+        self.last_ordered: list[OcrLine] = []
+        self.last_spans: list[TextSpan] = []
+        self._debug_history: OrderedDict[
+            tuple[Box, ...],
+            tuple[list[OcrLine], list[TextSpan], dict[str, float | int]],
+        ] = OrderedDict()
 
     def reset(self):
         self.detector.reset()
@@ -105,6 +176,16 @@ class ScreenRedactor:
         self._last_text_sig = None
         self._last_cls_spans = []
         self.last_stats = {}
+        self.last_ordered = []
+        self.last_spans = []
+        self._debug_history.clear()
+
+    def debug_snapshot(self, boxes: tuple[Box, ...]):
+        """Return frame-aligned (ordered, spans, stats) for Debug HUD overlay."""
+        hit = self._debug_history.get(boxes)
+        if hit is not None:
+            return hit
+        return self.last_ordered, self.last_spans, self.last_stats
 
     def warm(self):
         """Prime all GPU graphs/sessions and verify synthetic redaction before capture opens."""
@@ -185,8 +266,11 @@ class ScreenRedactor:
             panes_run = self.classifier.last_panes_run
             panes_cached = self.classifier.last_panes_cached
             spans.extend(cls_spans)
+        spans = propagate_flagged_spans(ordered, spans)
         t3 = time.perf_counter()
 
+        self.last_ordered = ordered
+        self.last_spans = spans
         # Numeric-only telemetry (zero screen text ever recorded).
         self.last_stats = {
             "dirty_tiles": self.detector.last_dirty_tiles,
@@ -215,17 +299,23 @@ class ScreenRedactor:
             raise ValueError("No readable text on a nonuniform image")
 
         decision = spans_to_masks(ordered, spans, width, height)
-        # Never leave stale ghost boxes behind during scrolling/window movement (dirty_tiles >= 2)!
-        if self._hold_frames <= 0 or self.detector.last_dirty_tiles >= 2:
+        # Never leave stale ghost boxes behind during scrolling/window movement (dirty_tiles >= 4);
+        # keep brief anti-blink hold only for static / minor local motion (dirty_tiles <= 3).
+        if self._hold_frames <= 0 or self.detector.last_dirty_tiles >= 4:
             self._held.clear()
-            return decision
+            final = decision
+        else:
+            kept: dict[Box, int] = {}
+            for box, ttl in self._held.items():
+                x, y, w, h = box
+                if ttl > 1 and 0 <= x < x + w <= width and 0 <= y < y + h <= height:
+                    kept[box] = ttl - 1
+            for box in decision.boxes:
+                kept[box] = self._hold_frames
+            self._held = kept
+            final = Masks(tuple(sorted(kept)))
 
-        kept: dict[Box, int] = {}
-        for box, ttl in self._held.items():
-            x, y, w, h = box
-            if ttl > 1 and 0 <= x < x + w <= width and 0 <= y < y + h <= height:
-                kept[box] = ttl - 1
-        for box in decision.boxes:
-            kept[box] = self._hold_frames
-        self._held = kept
-        return Masks(tuple(sorted(kept)))
+        self._debug_history[final.boxes] = (ordered, spans, dict(self.last_stats))
+        while len(self._debug_history) > 64:
+            self._debug_history.popitem(last=False)
+        return final

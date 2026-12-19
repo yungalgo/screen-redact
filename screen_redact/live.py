@@ -15,8 +15,10 @@ from queue import SimpleQueue
 from threading import Event, Thread
 
 import cv2
+import numpy as np
 
-from .gate import Gate
+from .debug_hud import render_debug_overlay
+from .gate import Gate, Output
 from .pipeline import ScreenRedactor
 from .publish import HEIGHT, WIDTH, Publisher
 
@@ -87,6 +89,7 @@ def stream_dshow(
     capture_fps: int = 60,
     noise_tol: int = 8,
     max_pending: int = 2,
+    debug_overlay: bool = False,
 ):
     """Capture via OpenCV CAP_DSHOW with noise-tolerant dedup & fail-closed movement backpressure.
 
@@ -169,6 +172,30 @@ def stream_dshow(
             start = time.monotonic()
             window_costs_ms: list[float] = []
             for packet in gate:
+                if debug_overlay and packet.status == "checked":
+                    arr = np.frombuffer(packet.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
+                    dbg_lines, dbg_spans, dbg_stats = scanner.debug_snapshot(packet.boxes)
+                    annotated = render_debug_overlay(
+                        arr,
+                        lines=dbg_lines,
+                        spans=dbg_spans,
+                        mask_boxes=packet.boxes,
+                        stats=dbg_stats,
+                        total_ms=packet.analysis_ns / 1_000_000.0 if packet.analysis_ns else 0.0,
+                        late_count=counts["late"] + counts["overload"],
+                        held_repeats=capture_stats["held_repeat"],
+                    )
+                    packet = Output(
+                        packet.sequence,
+                        packet.captured_ns,
+                        packet.deadline_ns,
+                        packet.released_ns,
+                        packet.status,
+                        packet.boxes,
+                        annotated.tobytes(),
+                        packet.analysis_ns,
+                        False,
+                    )
                 publisher.send(packet)
                 counts[packet.status] += 1
                 if packet.status == "checked" and not packet.reused and packet.analysis_ns > 0:
@@ -209,6 +236,7 @@ def main():
     parser.add_argument("--slate", action="store_true", help="Send 12s synthetic slate to OBS")
     parser.add_argument("--capture", action="store_true", help="Run live filtered DirectShow capture")
     parser.add_argument("--require-classifier", action="store_true", help="Fail if Ettin2D ONNX is missing")
+    parser.add_argument("--debug-overlay", action="store_true", help="Draw green OCR outlines, mask tags, and timing HUD in OBS preview")
     args = parser.parse_args()
 
     if sum((args.check, args.slate, args.capture)) != 1:
@@ -250,7 +278,14 @@ def main():
                 required_env("SCREEN_REDACT_CAPTURE_NAME"),
             )
             in_fps = int(os.environ.get("SCREEN_REDACT_CAPTURE_FPS", "60").strip() or "60")
-            stream_dshow(scanner, sink, idx, delay_ms, capture_fps=in_fps)
+            stream_dshow(
+                scanner,
+                sink,
+                idx,
+                delay_ms,
+                capture_fps=in_fps,
+                debug_overlay=args.debug_overlay,
+            )
     finally:
         scanner.reset()
 
