@@ -290,6 +290,7 @@ class Detector:
                 x1 = max(x0 + 4, min(w, int(np.ceil(b.right * sx))))
                 y1 = max(y0 + 6, min(h, int(np.ceil(b.bottom * sy))))
                 full_boxes.append(Region(x0, y0, x1 - x0, y1 - y0))
+            full_boxes = merge_overlapping_regions(full_boxes)
             for idx, (tx, ty, tw, th) in enumerate(_TILES_1440P):
                 self._tile_pixels[idx] = tile_views[idx].copy()
                 self._tile_boxes[idx] = [
@@ -297,7 +298,7 @@ class Detector:
                     for b in full_boxes
                     if b.right > tx and b.x < tx + tw and b.bottom > ty and b.y < ty + th
                 ]
-            return sorted(full_boxes, key=lambda p: (p.y, p.x))
+            return full_boxes
 
         self.last_dirty_rects = [
             Region(*_TILES_1440P[idx]) for idx in dirty

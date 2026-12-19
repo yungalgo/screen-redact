@@ -213,7 +213,7 @@ def split_spatial_panes(
     screen_w: int,
     screen_h: int,
     *,
-    max_chars_per_pane: int = 3200,
+    max_chars_per_pane: int = 2200,
 ) -> list[list[int]]:
     """Partition XY-cut ordered lines into independent spatial panes/chunks (each <= ~900 tokens).
 
