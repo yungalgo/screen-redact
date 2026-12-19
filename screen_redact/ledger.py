@@ -173,7 +173,15 @@ class SessionLedger:
                     if len(seen) > 16:
                         seen.intersection_update({s for s in seen if s >= cutoff})
                     if sum(1 for s in seen if s >= cutoff) >= 2:
-                        self._add_confirmed_locked(raw, ln, sbox, seq)
+                        # Only promote >= 0.45 multi-frame hits into global session-wide ledger;
+                        # softer 0.25..0.44 multi-frame hits still mask locally on their own line.
+                        self._add_confirmed_locked(
+                            raw,
+                            ln,
+                            sbox,
+                            seq,
+                            allow_global_ledger=(sp.score >= 0.45),
+                        )
                         frame_boxes.append(sbox)
 
             if frame_boxes:

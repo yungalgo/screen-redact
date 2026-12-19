@@ -88,17 +88,18 @@ def test_ledger_rejects_single_frame_weak_flicker_while_keeping_consistent_hits(
         dirty_tiles=1,
         stats={},
     )
+    # Frame 2 & 3: consistent hit (0.48) on real street address -> seen twice -> confirmed & locked!
     a2 = FrameAnalysis(
         2, 2560, 1440,
         (OcrLine(Region(40, 200, 240, 20), "131 Continental Dr", 0.99),),
-        (TextSpan(0, 0, 18, "ettin2d", 0.38),),
+        (TextSpan(0, 0, 18, "ettin2d", 0.48),),
         dirty_tiles=1,
         stats={},
     )
     a3 = FrameAnalysis(
         3, 2560, 1440,
         (OcrLine(Region(40, 200, 240, 20), "131 Continental Dr", 0.99),),
-        (TextSpan(0, 0, 18, "ettin2d", 0.38),),
+        (TextSpan(0, 0, 18, "ettin2d", 0.48),),
         dirty_tiles=1,
         stats={},
     )
