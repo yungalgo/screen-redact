@@ -35,9 +35,9 @@ class Ettin2DClassifier:
         threshold: float | None = None,
     ):
         root = Path(model_dir)
-        onnx_path = root / "ettin_2d_fp16.onnx"
+        onnx_path = root / "ettin_2d.onnx"
         if not onnx_path.is_file():
-            onnx_path = root / "ettin_2d.onnx"
+            onnx_path = root / "ettin_2d_fp16.onnx"
         if not onnx_path.is_file():
             raise FileNotFoundError(f"No ettin_2d ONNX model found in {root}")
 
@@ -136,6 +136,8 @@ class Ettin2DClassifier:
             )
             # Support either binary logit (1, L) / (1, L, 1) or 2-class logits (1, L, 2).
             arr = np.asarray(logits)
+            if not np.isfinite(arr).all():
+                raise RuntimeError("Non-finite Ettin2D classifier logits")
             if arr.ndim == 3 and arr.shape[-1] == 2:
                 diff = np.clip(arr[0, :, 1].astype(np.float32) - arr[0, :, 0].astype(np.float32), -40.0, 40.0)
                 win_probs = 1.0 / (1.0 + np.exp(-diff))

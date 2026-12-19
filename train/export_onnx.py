@@ -66,7 +66,7 @@ def export_checkpoint(
     out_dir: Path,
     *,
     opset: int = 18,
-    make_fp16: bool = True,
+    make_fp16: bool = False,
 ):
     out_dir.mkdir(parents=True, exist_ok=True)
     # Force eager attention (no Triton / torch.compile / FlashAttention) for portable ONNX export.
@@ -114,17 +114,18 @@ def export_checkpoint(
         onnx.save(exported_proto, str(fp32_path))
     onnx.checker.check_model(str(fp32_path))
 
-    # Verify numerical parity across multiple bucket lengths (256 & 512)
+    # Verify numerical parity and finiteness across all runtime bucket lengths.
     sess = ort.InferenceSession(str(fp32_path), providers=["CPUExecutionProvider"])
-    for test_len in (256, 512):
+    for test_len in DEFAULT_BUCKETS:
+        active = min(test_len - 1, 600)
         t_ids = torch.full((1, test_len), pad_id, dtype=torch.long)
         t_ids[0, 0] = cls_id
-        t_ids[0, 1:32] = torch.arange(100, 131, dtype=torch.long)
-        t_ids[0, 32] = sep_id
+        t_ids[0, 1:active] = torch.arange(100, 100 + active - 1, dtype=torch.long)
+        t_ids[0, active] = sep_id
         t_mask = torch.zeros((1, test_len), dtype=torch.long)
-        t_mask[0, :33] = 1
+        t_mask[0, : active + 1] = 1
         t_boxes = torch.zeros((1, test_len, 6), dtype=torch.long)
-        t_boxes[0, 1:32] = torch.tensor([50, 120, 320, 140, 270, 20], dtype=torch.long)
+        t_boxes[0, 1:active] = torch.tensor([50, 120, 320, 140, 270, 20], dtype=torch.long)
 
         with torch.no_grad():
             pt_out = model(t_ids, t_mask, t_boxes).numpy()
@@ -136,7 +137,9 @@ def export_checkpoint(
                 "bboxes": t_boxes.numpy(),
             },
         )
-        max_diff = float(np.max(np.abs(pt_out[:, :33] - ort_out[:, :33])))
+        if not np.isfinite(ort_out).all():
+            raise RuntimeError(f"ONNX FP32 produced non-finite logits at L={test_len}")
+        max_diff = float(np.max(np.abs(pt_out[:, : active + 1] - ort_out[:, : active + 1])))
         print(f"FP32 parity check (L={test_len}): max_abs_diff={max_diff:.6f}")
         if max_diff > 1e-3:
             raise RuntimeError(f"ONNX FP32 parity failed at L={test_len}: {max_diff}")
@@ -183,9 +186,9 @@ def main():
     parser.add_argument("--ckpt", type=Path, required=True, help="Trained checkpoint directory")
     parser.add_argument("--out", type=Path, required=True, help="Output directory for ONNX bundle")
     parser.add_argument("--opset", type=int, default=18)
-    parser.add_argument("--no-fp16", action="store_true")
+    parser.add_argument("--fp16", action="store_true", help="Also emit experimental FP16 ONNX (warning: ModernBERT GeGLU can overflow FP16 on long sequences)")
     args = parser.parse_args()
-    export_checkpoint(args.ckpt, args.out, opset=args.opset, make_fp16=(not args.no_fp16))
+    export_checkpoint(args.ckpt, args.out, opset=args.opset, make_fp16=args.fp16)
 
 
 if __name__ == "__main__":
