@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "screen-redact"
+version = "0.1.0"
+description = "Open-source real-time, fail-closed PII redaction for 1440p/1080p programming livestreams and OBS."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=2.0",
+]
+
+[project.optional-dependencies]
+runtime = [
+    "onnxruntime-gpu>=1.20.2",
+    "opencv-python-headless>=4.11",
+    "protobuf>=5.29",
+    "tokenizers>=0.20",
+]
+runtime-cpu = [
+    "onnxruntime>=1.20.2",
+    "opencv-python-headless>=4.11",
+    "protobuf>=5.29",
+    "tokenizers>=0.20",
+]
+datagen = [
+    "pillow>=10.4",
+    "opencv-python-headless>=4.11",
+]
+train = [
+    "torch>=2.5",
+    "transformers>=4.48",
+    "tokenizers>=0.20",
+    "onnx>=1.17",
+    "scikit-learn>=1.5",
+    "tqdm>=4.66",
+]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.9",
+]
+
+[project.scripts]
+screen-redact-live = "screen_redact.live:main"
+screen-redact-datagen = "datagen.build_dataset:main"
+screen-redact-train = "train.train:main"
+screen-redact-export = "train.export_onnx:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["screen_redact", "datagen", "train"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

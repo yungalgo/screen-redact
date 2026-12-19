@@ -1,0 +1,197 @@
+"""Unified real-time ScreenRedactor pipeline:
+    Stage 1: PP-OCRv5_det_mobile (4x4 native 1:1 dirty tiles)
+    Stage 2: en_PP-OCRv5_rec_mobile (noise-tolerant crop cache + CTC char spans)
+    Stage 3: Column-aware XY-cut -> Ettin-32M+2D ONNX unioned with deterministic floor + blocklist
+    Stage 4: Surgical char-span pixel masks + unreadable fail-closed + hover-safe hold
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .classifier import Ettin2DClassifier
+from .ctc import merge_nearby_boxes, span_to_box
+from .det import DET_MODEL, Detector
+from .floor import load_blocklist, scan_screen_floor
+from .gate import Masks
+from .ordering import order_lines
+from .rec import REC_MODEL, Recognizer
+from .types import Box, OcrLine, TextSpan
+
+
+def spans_to_masks(
+    lines: Sequence[OcrLine],
+    spans: Sequence[TextSpan],
+    width: int,
+    height: int,
+    *,
+    unreadable_conf: float = 0.45,
+    unreadable_min_chars: int = 4,
+) -> Masks:
+    """Convert flagged TextSpans + multi-char unreadable OCR lines into clean merged pixel Masks."""
+    raw_boxes: list[Box] = []
+
+    for sp in spans:
+        if 0 <= sp.line_index < len(lines):
+            raw_boxes.append(
+                span_to_box(lines[sp.line_index], sp.start, sp.end, width, height)
+            )
+
+    # Fail closed on genuine multi-character text that OCR couldn't read reliably,
+    # while ignoring 1-3 char UI icon/glyph artifacts that cause visual flicker.
+    for ln in lines:
+        if len(ln.text) >= unreadable_min_chars and ln.confidence < unreadable_conf:
+            raw_boxes.append(span_to_box(ln, 0, len(ln.text), width, height))
+
+    if not raw_boxes:
+        return Masks(())
+    return Masks(merge_nearby_boxes(raw_boxes))
+
+
+class ScreenRedactor:
+    """Single-worker screen analyzer behind Gate. Any exception fails closed to black."""
+
+    def __init__(
+        self,
+        model_dir: str | Path,
+        *,
+        device: str = "cuda",
+        classifier_dir: str | Path | None = None,
+        require_classifier: bool = False,
+        blocklist_path: str | Path | None = None,
+        classifier_threshold: float | None = None,
+        hold_frames: int = 8,
+        fixed_rec: bool = True,
+    ):
+        root = Path(model_dir)
+        self.detector = Detector(root / DET_MODEL, device=device)
+        self.recognizer = Recognizer(
+            root / REC_MODEL,
+            device=device,
+            cache_mib=64,
+            fixed=(fixed_rec and device == "cuda"),
+        )
+
+        cls_root = Path(classifier_dir) if classifier_dir else (root / "ettin_2d")
+        if (cls_root / "ettin_2d_fp16.onnx").is_file() or (cls_root / "ettin_2d.onnx").is_file():
+            self.classifier: Ettin2DClassifier | None = Ettin2DClassifier(
+                cls_root, device=device, threshold=classifier_threshold
+            )
+        elif require_classifier:
+            raise FileNotFoundError(
+                f"Ettin2D classifier required but not found under {cls_root}"
+            )
+        else:
+            self.classifier = None
+
+        self.blocklist = load_blocklist(blocklist_path)
+        self._hold_frames = max(0, int(hold_frames))
+        self._held: dict[Box, int] = {}
+
+    def reset(self):
+        self.detector.reset()
+        self.recognizer.reset()
+        self._held.clear()
+
+    def warm(self):
+        """Prime all GPU graphs/sessions and verify synthetic redaction before capture opens."""
+        self.detector.prime()
+        self.recognizer.prime()
+        if self.classifier is not None:
+            self.classifier.prime()
+
+        image = np.full((420, 1200, 3), 235, np.uint8)
+        for row, line in enumerate(
+            (
+                "ID",
+                "Email",
+                "person@example.invalid",
+                "Authorization: Bearer trial-12345678",
+            )
+        ):
+            cv2.putText(
+                image,
+                line,
+                (20, 60 + 94 * row),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.3,
+                (14, 22, 10),
+                2,
+                cv2.LINE_AA,
+            )
+
+        decision = self(image)
+        ink = image[:, :, 0] < 180
+        ink[:194] = False
+        # Only verify that the email and bearer secret pixels are covered.
+        # Note: surgical masking leaves "Authorization: Bearer" clear while covering "trial-12345678"
+        # and covers "person@example.invalid" completely.
+        email_ink = ink[194:290].copy()
+        for x, y, w, h in decision.boxes:
+            ey0 = max(194, y) - 194
+            ey1 = min(290, y + h) - 194
+            if ey1 > ey0:
+                email_ink[ey0:ey1, x : x + w] = False
+        if email_ink.any():
+            raise RuntimeError("Warm-up failed synthetic email redaction check")
+
+        secret_ink = ink[290:, 620:].copy()
+        for x, y, w, h in decision.boxes:
+            sy0 = max(290, y) - 290
+            sy1 = min(420, y + h) - 290
+            sx0 = max(620, x) - 620
+            sx1 = min(1200, x + w) - 620
+            if sy1 > sy0 and sx1 > sx0:
+                secret_ink[sy0:sy1, sx0:sx1] = False
+        if secret_ink.any():
+            raise RuntimeError("Warm-up failed synthetic secret redaction check")
+
+        self.reset()
+
+    def scan_lines(self, frame: np.ndarray) -> tuple[list[OcrLine], list[TextSpan]]:
+        """Run Stages 1-3 and return ordered OcrLines and flagged TextSpans."""
+        if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3:
+            raise ValueError("Input must be 8-bit BGR")
+        height, width = frame.shape[:2]
+
+        regions = self.detector(frame)
+        lines = self.recognizer(frame, regions)
+        if len(lines) != len(regions):
+            raise ValueError("Incomplete OCR recognition")
+
+        ordered = order_lines(lines, width, height)
+
+        spans = scan_screen_floor(ordered, blocklist=self.blocklist)
+        if self.classifier is not None and ordered:
+            spans.extend(self.classifier(ordered, width, height))
+        return ordered, spans
+
+    def __call__(self, frame: np.ndarray) -> Masks:
+        height, width = frame.shape[:2]
+        ordered, spans = self.scan_lines(frame)
+
+        if (
+            not any(ln.text and ln.confidence > 0.5 for ln in ordered)
+            and cv2.norm(frame, np.broadcast_to(frame[0, 0], frame.shape), cv2.NORM_INF) != 0
+        ):
+            # Flat fills are valid between inputs/resolutions; textured frames with zero
+            # readable text fail closed.
+            raise ValueError("No readable text on a nonuniform image")
+
+        decision = spans_to_masks(ordered, spans, width, height)
+        if self._hold_frames <= 0:
+            return decision
+
+        kept: dict[Box, int] = {}
+        for box, ttl in self._held.items():
+            x, y, w, h = box
+            if ttl > 1 and 0 <= x < x + w <= width and 0 <= y < y + h <= height:
+                kept[box] = ttl - 1
+        for box in decision.boxes:
+            kept[box] = self._hold_frames
+        self._held = kept
+        return Masks(tuple(sorted(kept)))

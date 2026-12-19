@@ -1,0 +1,326 @@
+"""Fail-closed ordered queue with one analyzer worker and a hard decision deadline."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from threading import Condition, Event, Thread
+from time import perf_counter_ns
+
+import numpy as np
+
+from .types import Box
+
+
+@dataclass(frozen=True, slots=True)
+class Masks:
+    """An explicit verdict. An empty tuple is an affirmative clear decision."""
+
+    boxes: tuple[Box, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Output:
+    sequence: int
+    captured_ns: int
+    deadline_ns: int
+    released_ns: int
+    status: str
+    boxes: tuple[Box, ...]
+    bgr: bytes = field(repr=False)
+    analysis_ns: int
+    reused: bool
+
+
+@dataclass(slots=True, eq=False)
+class _Job:
+    original: bytes = field(repr=False)
+    expires: int
+    result: bytes | None = field(default=None, repr=False)
+    boxes: tuple[Box, ...] = ()
+    ready: int = 0
+    cost: int = 0
+    failure: str = ""
+
+
+def paint(
+    source: bytes,
+    shape: tuple[int, int, int],
+    decision: Masks,
+    *,
+    fill: tuple[int, int, int] = (0, 0, 0),
+    border: tuple[int, int, int] | None = None,
+) -> bytes:
+    """Validate the entire decision, then overwrite all channels with opaque pixels."""
+    if type(decision) is not Masks or type(decision.boxes) is not tuple:
+        raise ValueError("No explicit decision")
+    height, width, channels = shape
+    if (
+        type(source) is not bytes
+        or channels != 3
+        or len(source) != height * width * channels
+    ):
+        raise ValueError("Invalid source")
+    if not decision.boxes:
+        return source
+    for box in decision.boxes:
+        if (
+            type(box) is not tuple
+            or len(box) != 4
+            or not all(type(i) is int for i in box)
+        ):
+            raise ValueError("Invalid geometry")
+        x, y, w, h = box
+        if not (0 <= x < x + w <= width and 0 <= y < y + h <= height):
+            raise ValueError("Mask outside image")
+    if len(decision.boxes) == 1 and fill == (0, 0, 0) and border is None:
+        x, y, w, h = decision.boxes[0]
+        blank = bytes(w * channels)
+        view = memoryview(source)
+        segments = []
+        last = 0
+        for row in range(y, y + h):
+            start = (row * width + x) * channels
+            segments.extend((view[last:start], blank))
+            last = start + len(blank)
+        segments.append(view[last:])
+        return b"".join(segments)
+    result = bytearray(source)
+    pixels = np.frombuffer(result, np.uint8).reshape(shape)
+    for x, y, w, h in decision.boxes:
+        pixels[y : y + h, x : x + w] = fill
+        if border is not None and w >= 2 and h >= 2:
+            pixels[y, x : x + w] = border
+            pixels[y + h - 1, x : x + w] = border
+            pixels[y : y + h, x] = border
+            pixels[y : y + h, x + w - 1] = border
+    return bytes(result)
+
+
+class Gate:
+    """One capture producer and one output consumer. A gate belongs to one stream.
+
+    Pixel buffers are immutable. Only identical adjacent images share a job.
+    Workers never write to an output frame or a subsequent job. On failure the
+    only replacement is a fresh slot displaying the opaque full-frame cover.
+    """
+
+    def __init__(
+        self,
+        scan,
+        *,
+        width: int,
+        height: int,
+        delay_ms: int,
+        fps: int = 30,
+        input_timeout: float | None = None,
+        prepare=None,
+        mask_fill: tuple[int, int, int] = (0, 0, 0),
+        mask_border: tuple[int, int, int] | None = None,
+    ):
+        if (
+            not all(type(v) is int and v > 0 for v in (width, height, delay_ms, fps))
+            or delay_ms > 2000
+        ):
+            raise ValueError("Invalid geometry, rate or delay")
+        self._input_timeout = input_timeout
+        self._scan = scan
+        self._mask_fill = mask_fill
+        self._mask_border = mask_border
+        self._delay = delay_ms * 1_000_000
+        self._period = 1_000_000_000 // fps
+        self._shape = (height, width, 3)
+        self._black = bytes(width * height * 3)
+        self._cover = ((0, 0, width, height),)
+        self._slots = deque()
+        self._work = deque()
+        self._last = None
+        self._time = -1
+        self._cv = Condition()
+        self.capacity = (fps * delay_ms + 999) // 1000 + 5
+        self.accepted = 0
+        self.analyzed = 0
+        self.failures = 0
+        self.expired = 0
+        self.peak_slots = 0
+        self._ended = False
+        self._cancel = False
+        self._started = Event()
+        self._usable = False
+        self._thread = Thread(
+            target=self._worker, args=(prepare,), name="screen-redact-worker", daemon=True
+        )
+        self._thread.start()
+        if prepare is not None and (not self._started.wait(30) or not self._usable):
+            self.close()
+            raise RuntimeError("Analyzer preparation failed before capture")
+
+    def submit(self, pixels: bytes | None, captured_ns: int | None = None):
+        """A missing or malformed image gets a black slot. A full queue stops input."""
+        now = perf_counter_ns()
+        stamp = now if captured_ns is None else captured_ns
+        with self._cv:
+            if self._ended:
+                raise RuntimeError("Input closed")
+            if (
+                type(stamp) is not int
+                or stamp < 0
+                or stamp <= self._time
+                or stamp > now
+            ):
+                raise ValueError("Invalid capture clock")
+            if len(self._slots) >= self.capacity:
+                raise BufferError("Output stalled. Stop capture.")
+            self._time = stamp
+            due = stamp + self._delay
+            same = False
+            if type(pixels) is not bytes or len(pixels) != len(self._black):
+                job = None
+                self._last = None
+            elif (
+                self._last is not None
+                and self._last.original == pixels
+                and not self._last.failure
+            ):
+                job = self._last
+                job.expires = due
+                same = True
+            else:
+                job = _Job(pixels, due)
+                self._last = job
+                self._work.append(job)
+            self._slots.append((self.accepted, stamp, due, job, same))
+            self.accepted += 1
+            self.peak_slots = max(self.peak_slots, len(self._slots))
+            self._cv.notify_all()
+
+    def _worker(self, prepare):
+        if prepare is not None:
+            try:
+                prepare()
+                self._usable = True
+            except Exception:  # noqa: BLE001 — fail closed before capture opens
+                return
+            finally:
+                self._started.set()
+        while True:
+            with self._cv:
+                self._cv.wait_for(lambda: self._work or self._ended)
+                if self._cancel or not self._work:
+                    return
+                job = self._work.popleft()
+                start = perf_counter_ns()
+                if start >= job.expires:
+                    job.failure = "expired"
+                    self.expired += 1
+                    continue
+            try:
+                original = np.frombuffer(job.original, np.uint8).reshape(self._shape)
+                verdict = self._scan(original)
+                output = paint(
+                    job.original,
+                    self._shape,
+                    verdict,
+                    fill=self._mask_fill,
+                    border=self._mask_border,
+                )
+                boxes = verdict.boxes
+                error = ""
+            except Exception:  # noqa: BLE001 — fail closed to black without leaking screen text
+                # Never forward exception text; it could contain screen content.
+                output, boxes, error = None, (), "scan_error"
+            with self._cv:
+                if self._cancel:
+                    return
+                job.result, job.boxes, job.failure = output, boxes, error
+                job.ready = perf_counter_ns()
+                job.cost = job.ready - start
+                self.analyzed += 1
+                self.failures += bool(error)
+                if (
+                    job.ready > job.expires
+                    and len(self._work) > 1
+                    and self._work[0].expires - job.ready < self._period
+                ):
+                    skipped = self._work.popleft()
+                    skipped.failure = "overload"
+                    skipped.original = b""
+                    self.expired += 1
+                if job is not self._last:
+                    job.original = b""
+
+    def end(self):
+        """Seal the input, preserving outstanding decisions through final output."""
+        with self._cv:
+            self._ended = True
+            self._last = None
+            self._cv.notify_all()
+
+    def take(self) -> Output:
+        """Wait through the deadline even on an early clear, error or missing image."""
+        with self._cv:
+            if not self._cv.wait_for(
+                lambda: self._slots or self._ended, timeout=self._input_timeout
+            ):
+                raise TimeoutError("Capture timed out")
+            if not self._slots:
+                raise StopIteration
+            seq, stamp, due, job, reused = self._slots[0]
+            while (remaining := due - perf_counter_ns()) > 0 and not self._cancel:
+                self._cv.wait(remaining / 1e9)
+            if self._cancel:
+                raise StopIteration
+            self._slots.popleft()
+            status = "missing"
+            pixels = self._black
+            boxes = self._cover
+            cost = 0
+            if job is not None:
+                if self._work and self._work[0] is job and job.expires == due:
+                    self._work.popleft()
+                    job.failure = "expired"
+                    self.expired += 1
+                if job.failure == "overload":
+                    status = "overload"
+                elif not job.ready or job.ready > due:
+                    status = "late"
+                elif job.failure or job.result is None:
+                    status = "scan_error"
+                else:
+                    pixels = job.result
+                    boxes = job.boxes
+                    status = "checked"
+                    cost = job.cost
+            return Output(
+                seq, stamp, due, perf_counter_ns(), status, boxes, pixels, cost, reused
+            )
+
+    def __iter__(self):
+        while True:
+            try:
+                yield self.take()
+            except StopIteration:
+                return
+
+    def drain(self, timeout: float):
+        self.end()
+        self._thread.join(timeout=timeout)
+        if self._thread.is_alive():
+            raise TimeoutError("Analyzer did not drain")
+
+    def close(self):
+        """Abort without ever flushing raw pixels. A hung scanner cannot delay blackout."""
+        with self._cv:
+            self._cancel = True
+            self._ended = True
+            self._last = None
+            self._slots.clear()
+            self._work.clear()
+            self._cv.notify_all()
+        self._thread.join(timeout=0.25)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()

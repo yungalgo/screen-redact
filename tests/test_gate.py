@@ -1,0 +1,227 @@
+import random
+import unittest
+from threading import Event, Thread, get_ident
+from time import perf_counter_ns, sleep
+from unittest.mock import patch
+
+import numpy as np
+
+from screen_redact.gate import Gate, Masks, paint
+
+FIRST = b"raw-contents"
+SECOND = FIRST[:-1] + b"!"
+DARK = bytes(len(FIRST))
+KEEP = Masks(())
+COVER = Masks(((1, 0, 1, 1),))
+
+
+def build(scan, delay=100):
+    return Gate(scan, width=2, height=2, delay_ms=delay)
+
+
+class BufferTests(unittest.TestCase):
+    def test_warm_up_precedes_capture_on_same_worker(self):
+        threads = []
+
+        def warm():
+            threads.append(get_ident())
+
+        def scan(_):
+            threads.append(get_ident())
+            return KEEP
+
+        with Gate(scan, width=2, height=2, delay_ms=75, prepare=warm) as gate:
+            self.assertEqual(len(threads), 1)
+            self.assertNotEqual(get_ident(), threads[0])
+            gate.submit(FIRST)
+            self.assertEqual(gate.take().bgr, FIRST)
+            self.assertEqual(threads, [threads[0], threads[0]])
+
+    def test_no_input_on_failed_warm_up(self):
+        def fail():
+            raise ValueError("private diagnostic")
+
+        with self.assertRaisesRegex(RuntimeError, "preparation failed") as error:
+            Gate(lambda _: KEEP, width=2, height=2, delay_ms=20, prepare=fail)
+        self.assertNotIn("private diagnostic", str(error.exception))
+
+    def test_immutable_source_and_complete_mask(self):
+        def scanner(a):
+            self.assertFalse(a.flags.writeable)
+            self.assertRaises(ValueError, a.setflags, write=True)
+            return COVER
+
+        with build(scanner) as stream:
+            stream.submit(FIRST)
+            stream.end()
+            item = stream.take()
+            self.assertEqual(item.bgr, FIRST[:3] + bytes(3) + FIRST[6:])
+            self.assertEqual(item.status, "checked")
+            self.assertNotIn("contents", repr(item))
+            self.assertGreaterEqual(item.released_ns, item.deadline_ns)
+            self.assertEqual(item.deadline_ns - item.captured_ns, 100_000_000)
+            self.assertRaises(StopIteration, stream.take)
+
+    def test_colored_fill_and_border(self):
+        src = bytes([200] * (6 * 6 * 3))
+        out = paint(
+            src,
+            (6, 6, 3),
+            Masks(((1, 1, 4, 4),)),
+            fill=(10, 20, 30),
+            border=(40, 50, 60),
+        )
+        arr = np.frombuffer(out, np.uint8).reshape(6, 6, 3)
+        self.assertTrue((arr[0, 0] == [200, 200, 200]).all())
+        self.assertTrue((arr[1, 1] == [40, 50, 60]).all())
+        self.assertTrue((arr[2, 2] == [10, 20, 30]).all())
+
+    def test_one_byte_changes_need_new_decisions(self):
+        seen = []
+
+        def scanner(a):
+            seen.append(a.tobytes())
+            return COVER if a.tobytes() == SECOND else KEEP
+
+        frames = [FIRST, FIRST, SECOND, SECOND, FIRST]
+        with build(scanner) as stream:
+            for row in frames:
+                stream.submit(row)
+            stream.end()
+            outputs = list(stream)
+        self.assertEqual(seen, [FIRST, SECOND, FIRST])
+        self.assertEqual([x.sequence for x in outputs], list(range(5)))
+        self.assertEqual([x.reused for x in outputs], [False, True, False, True, False])
+        self.assertEqual(
+            [x.bgr for x in outputs],
+            [paint(row, (2, 2, 3), COVER if row == SECOND else KEEP) for row in frames],
+        )
+
+    def test_neither_missing_nor_mutable_can_bypass(self):
+        with build(lambda _: KEEP) as s:
+            for frame in [None, b"", FIRST[:-1], bytearray(FIRST), FIRST, None]:
+                s.submit(frame)
+            s.end()
+            self.assertEqual([o.bgr for o in s], [DARK] * 4 + [FIRST, DARK])
+            self.assertEqual(s.analyzed, 1)
+
+    def test_exceptions_and_invalid_geometry(self):
+        answers = iter(
+            [
+                None,
+                Masks([]),
+                Masks(((0, 0, 0, 1),)),
+                Masks(((0.0, 1, 1, 1),)),
+                Masks(((0, 0, 1, 1), (-1, 1, 3, 1))),
+                Masks(((1, 1, 2, 1),)),
+            ]
+        )
+        with build(lambda _: next(answers), 200) as s:
+            for _ in range(4):
+                s.submit(FIRST)
+                s.submit(SECOND)
+            s.end()
+            outputs = list(s)
+            self.assertEqual(len(outputs), 8)
+            self.assertTrue(
+                all(
+                    o.status == "scan_error"
+                    and o.bgr == DARK
+                    and o.boxes == ((0, 0, 2, 2),)
+                    for o in outputs
+                )
+            )
+            self.assertEqual(s.failures, 8)
+
+    def test_late_even_when_consumer_reads_later(self):
+        finish = Event()
+
+        def scanner(_):
+            finish.wait(3)
+            return KEEP
+
+        with build(scanner, 35) as s:
+            s.submit(FIRST)
+            sleep(0.07)
+            finish.set()
+            sleep(0.05)
+            o = s.take()
+            self.assertEqual((o.status, o.bgr), ("late", DARK))
+            s.submit(SECOND)
+            self.assertEqual(s.take().bgr, SECOND)
+
+    def test_overload_does_not_leave_all_frames_one_tick_late(self):
+        entered, resume = Event(), Event()
+        clock = [1_000_000_000]
+        seen = []
+        third = b"third sample"
+
+        def scan(a):
+            data = a.tobytes()
+            seen.append(data)
+            if data == FIRST:
+                entered.set()
+                resume.wait(2)
+                clock[0] = 1_110_000_000
+            else:
+                clock[0] += 36_000_000
+            return COVER
+
+        with (
+            patch("screen_redact.gate.perf_counter_ns", side_effect=lambda: clock[0]),
+            build(scan, 100) as stream,
+        ):
+            stream.submit(FIRST)
+            self.assertTrue(entered.wait(1))
+            clock[0] = 1_033_000_000
+            stream.submit(SECOND)
+            clock[0] = 1_066_000_000
+            stream.submit(third)
+            resume.set()
+            stream.drain(timeout=2)
+            clock[0] = 1_200_000_000
+            outputs = list(stream)
+            self.assertEqual(seen, [FIRST, third])
+            self.assertEqual(
+                [o.status for o in outputs], ["late", "overload", "checked"]
+            )
+
+    def test_paint_matches_independent_raster(self):
+        rng = random.Random(302)
+        rows, cols = 29, 41
+        source = rng.randbytes(rows * cols * 3)
+        for n in (1, 2, 7):
+            boxes = []
+            reference = bytearray(source)
+            for _ in range(n):
+                x, y = rng.randrange(cols), rng.randrange(rows)
+                w, h = rng.randint(1, cols - x), rng.randint(1, rows - y)
+                boxes.append((x, y, w, h))
+                for j in range(y, y + h):
+                    for k in range(x, x + w):
+                        pos = (j * cols + k) * 3
+                        reference[pos : pos + 3] = bytes(3)
+            result = paint(source, (rows, cols, 3), Masks(tuple(boxes)))
+            self.assertIs(type(result), bytes)
+            self.assertEqual(result, bytes(reference))
+
+    def test_invalid_clocks_and_cancel(self):
+        with build(lambda _: COVER) as s:
+            stamp = perf_counter_ns()
+            s.submit(FIRST, stamp)
+            self.assertRaises(ValueError, s.submit, SECOND, stamp)
+            self.assertRaises(ValueError, s.submit, SECOND, stamp - 1)
+            self.assertRaises(ValueError, s.submit, SECOND, stamp + 10**10)
+            s.end()
+            self.assertRaises(RuntimeError, s.submit, FIRST)
+            self.assertEqual(len(list(s)), 1)
+
+        stream = build(lambda _: KEEP, 800)
+        stream.submit(FIRST)
+        outputs = []
+        pending = Thread(target=lambda: outputs.extend(stream))
+        pending.start()
+        stream.close()
+        pending.join(timeout=1)
+        self.assertFalse(pending.is_alive())
+        self.assertEqual(outputs, [])

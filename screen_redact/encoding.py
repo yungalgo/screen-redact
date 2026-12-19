@@ -1,0 +1,269 @@
+"""Shared screen-to-token + 2D bounding-box encoder used identically by train and runtime.
+
+Zero PyTorch dependency: relies only on NumPy and `tokenizers` (or a transformers
+fast tokenizer wrapping `tokenizers.Tokenizer`). Keeping one canonical encoder here
+eliminates train/serve skew.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from .types import OcrLine, TextSpan
+
+DEFAULT_BUCKETS = (256, 512, 1024, 2048)
+
+# Delimiters that boundary-expansion must never cross (so `API_KEY=secret` masks `secret`, not `API_KEY=`).
+_STOP_CHARS = frozenset(" \t\r\n=:;,()[]{}<>\"'`|")
+
+
+@dataclass(frozen=True, slots=True)
+class SpecialIds:
+    cls_id: int
+    sep_id: int
+    pad_id: int
+    newline_id: int
+
+
+@dataclass(slots=True)
+class EncodedScreen:
+    """Unpadded token stream for an entire screen (already in XY-cut reading order)."""
+
+    input_ids: list[int]
+    bboxes: list[tuple[int, int, int, int, int, int]]
+    line_indices: list[int]  # -1 for special / separator tokens
+    char_spans: list[tuple[int, int]]  # (start_char, end_char) inside OcrLine.text
+
+
+@dataclass(slots=True)
+class PaddedWindow:
+    """One fixed-bucket window ready for ONNX or PyTorch forward pass."""
+
+    input_ids: np.ndarray  # (1, L) int64
+    attention_mask: np.ndarray  # (1, L) int64
+    bboxes: np.ndarray  # (1, L, 6) int64
+    # Indices into EncodedScreen for each non-special token slot in [1, real_len - 1); -1 for special/pad.
+    source_positions: np.ndarray  # (L,) int64
+
+
+def unwrap_fast_tokenizer(tokenizer):
+    """Accept either `tokenizers.Tokenizer` or `transformers.PreTrainedTokenizerFast`."""
+    if hasattr(tokenizer, "backend_tokenizer"):
+        return tokenizer.backend_tokenizer
+    return tokenizer
+
+
+def resolve_special_ids(tokenizer) -> SpecialIds:
+    fast = unwrap_fast_tokenizer(tokenizer)
+
+    def _pick(candidates: Sequence[str], fallback: int) -> int:
+        for tok in candidates:
+            tid = fast.token_to_id(tok)
+            if tid is not None:
+                return int(tid)
+        return fallback
+
+    cls_id = _pick(("[CLS]", "<s>", "<|begin_of_text|>"), 0)
+    sep_id = _pick(("[SEP]", "</s>", "<|end_of_text|>"), 2)
+    pad_id = _pick(("[PAD]", "<pad>"), 1)
+
+    nl_enc = fast.encode("\n", add_special_tokens=False)
+    newline_id = int(nl_enc.ids[0]) if nl_enc.ids else sep_id
+    return SpecialIds(cls_id=cls_id, sep_id=sep_id, pad_id=pad_id, newline_id=newline_id)
+
+
+def _token_bbox6(
+    line: OcrLine,
+    c0: int,
+    c1: int,
+    screen_w: int,
+    screen_h: int,
+) -> tuple[int, int, int, int, int, int]:
+    """Compute quantized [0..1000] 2D (x0, y0, x1, y1, w, h) box for a single subword token."""
+    r = line.region
+    n = len(line.text)
+    if line.char_spans and len(line.char_spans) == n and 0 <= c0 < c1 <= n:
+        px0 = min(sp.x0 for sp in line.char_spans[c0:c1])
+        px1 = max(sp.x1 for sp in line.char_spans[c0:c1])
+    elif n > 0 and 0 <= c0 < c1 <= n:
+        px0 = r.x + round(r.w * c0 / n)
+        px1 = r.x + round(r.w * c1 / n)
+    else:
+        px0 = r.x
+        px1 = r.right
+
+    sw = max(1, screen_w)
+    sh = max(1, screen_h)
+    x0 = max(0, min(1000, round(px0 * 1000 / sw)))
+    y0 = max(0, min(1000, round(r.y * 1000 / sh)))
+    x1 = max(x0, min(1000, round(px1 * 1000 / sw)))
+    y1 = max(y0, min(1000, round(r.bottom * 1000 / sh)))
+    return (x0, y0, x1, y1, x1 - x0, y1 - y0)
+
+
+def encode_screen_lines(
+    lines: Sequence[OcrLine],
+    screen_w: int,
+    screen_h: int,
+    tokenizer,
+    special_ids: SpecialIds | None = None,
+) -> EncodedScreen:
+    """Encode XY-cut ordered OcrLines into token IDs + 2D bboxes + char offsets (no [CLS]/[SEP])."""
+    fast = unwrap_fast_tokenizer(tokenizer)
+    sids = special_ids or resolve_special_ids(fast)
+
+    input_ids: list[int] = []
+    bboxes: list[tuple[int, int, int, int, int, int]] = []
+    line_indices: list[int] = []
+    char_spans: list[tuple[int, int]] = []
+
+    non_empty_seen = False
+    for line_idx, line in enumerate(lines):
+        if not line.text:
+            continue
+        enc = fast.encode(line.text, add_special_tokens=False)
+        if not enc.ids:
+            continue
+
+        if non_empty_seen:
+            line_box = line.region.normalized_bbox(screen_w, screen_h)
+            input_ids.append(sids.newline_id)
+            bboxes.append(line_box)
+            line_indices.append(-1)
+            char_spans.append((0, 0))
+        non_empty_seen = True
+
+        for tid, (c0, c1) in zip(enc.ids, enc.offsets, strict=True):
+            input_ids.append(int(tid))
+            bboxes.append(_token_bbox6(line, c0, c1, screen_w, screen_h))
+            line_indices.append(line_idx)
+            char_spans.append((int(c0), int(c1)))
+
+    return EncodedScreen(
+        input_ids=input_ids,
+        bboxes=bboxes,
+        line_indices=line_indices,
+        char_spans=char_spans,
+    )
+
+
+def build_padded_windows(
+    encoded: EncodedScreen,
+    special_ids: SpecialIds,
+    *,
+    buckets: Sequence[int] = DEFAULT_BUCKETS,
+    overlap: int = 256,
+) -> list[PaddedWindow]:
+    """Pack an EncodedScreen into 1+ bucketed [CLS] ... [SEP] windows without dropping tokens."""
+    ordered_buckets = sorted(buckets)
+    max_len = ordered_buckets[-1]
+    body_cap = max_len - 2
+    if body_cap <= 0:
+        raise ValueError("Bucket size must be >= 3")
+
+    n = len(encoded.input_ids)
+    if n == 0:
+        return []
+
+    stride = max(1, body_cap - min(overlap, body_cap // 2))
+    windows: list[PaddedWindow] = []
+
+    start = 0
+    while start < n:
+        end = min(n, start + body_cap)
+        chunk_len = end - start
+        needed = chunk_len + 2
+        bucket = next((b for b in ordered_buckets if b >= needed), max_len)
+
+        ids = np.full((1, bucket), special_ids.pad_id, dtype=np.int64)
+        mask = np.zeros((1, bucket), dtype=np.int64)
+        boxes = np.zeros((1, bucket, 6), dtype=np.int64)
+        src_pos = np.full((bucket,), -1, dtype=np.int64)
+
+        # [CLS]
+        ids[0, 0] = special_ids.cls_id
+        mask[0, 0] = 1
+        boxes[0, 0] = (0, 0, 1000, 1000, 1000, 1000)
+
+        # Body tokens
+        ids[0, 1 : 1 + chunk_len] = encoded.input_ids[start:end]
+        mask[0, 1 : 1 + chunk_len] = 1
+        boxes[0, 1 : 1 + chunk_len] = encoded.bboxes[start:end]
+        src_pos[1 : 1 + chunk_len] = np.arange(start, end, dtype=np.int64)
+
+        # [SEP]
+        ids[0, 1 + chunk_len] = special_ids.sep_id
+        mask[0, 1 + chunk_len] = 1
+        boxes[0, 1 + chunk_len] = (0, 0, 1000, 1000, 1000, 1000)
+
+        windows.append(
+            PaddedWindow(
+                input_ids=ids,
+                attention_mask=mask,
+                bboxes=boxes,
+                source_positions=src_pos,
+            )
+        )
+        if end >= n:
+            break
+        start += stride
+
+    return windows
+
+
+def _expand_word_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """Expand subword span to enclosing non-delimiter token boundaries so partial secrets never leak."""
+    n = len(text)
+    s = max(0, min(n, start))
+    e = max(s, min(n, end))
+    while s > 0 and text[s - 1] not in _STOP_CHARS:
+        s -= 1
+    while e < n and text[e] not in _STOP_CHARS:
+        e += 1
+    return s, e
+
+
+def probs_to_spans(
+    lines: Sequence[OcrLine],
+    encoded: EncodedScreen,
+    probs: np.ndarray,
+    *,
+    threshold: float = 0.5,
+    expand_subwords: bool = True,
+    source: str = "ettin2d",
+) -> list[TextSpan]:
+    """Convert per-token sensitivity probabilities back to merged character TextSpans per line."""
+    per_line: dict[int, list[tuple[int, int, float]]] = {}
+    for pos, p in enumerate(probs):
+        score = float(p)
+        if score < threshold:
+            continue
+        li = encoded.line_indices[pos]
+        if li < 0:
+            continue
+        c0, c1 = encoded.char_spans[pos]
+        if c0 >= c1:
+            continue
+        if expand_subwords:
+            c0, c1 = _expand_word_bounds(lines[li].text, c0, c1)
+        per_line.setdefault(li, []).append((c0, c1, score))
+
+    spans: list[TextSpan] = []
+    for li, raw in sorted(per_line.items()):
+        raw.sort(key=lambda item: (item[0], item[1]))
+        text = lines[li].text
+        cur_s, cur_e, cur_p = raw[0]
+        for s, e, p in raw[1:]:
+            # Merge overlapping, adjacent, or single-space/punctuation-bridged spans on the same line.
+            gap = text[cur_e:s] if s > cur_e else ""
+            if s <= cur_e or (len(gap) <= 2 and all(ch in " -./," for ch in gap)):
+                cur_e = max(cur_e, e)
+                cur_p = max(cur_p, p)
+            else:
+                spans.append(TextSpan(li, cur_s, cur_e, source, cur_p))
+                cur_s, cur_e, cur_p = s, e, p
+        spans.append(TextSpan(li, cur_s, cur_e, source, cur_p))
+    return spans
