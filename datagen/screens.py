@@ -25,6 +25,7 @@ from .hard_negatives import (
     pick_code_lines,
     pick_terminal_lines,
     random_build_tag,
+    random_git_diffstat_lines,
     random_git_sha,
     random_test_pass_lines,
     random_uuid,
@@ -839,10 +840,14 @@ def _gen_cli_agent_terminal(
     lines.append(_line_with_match(side_w + 28, y + 6, "Source: fixtures/local.json", [], max_w=360, font_size=font_sz - 1, monospace=True, fg=muted))
     lines.append(_line_with_match(side_w + 420, y + 6, "read only", [], max_w=160, font_size=font_sz - 1, monospace=True, fg=muted))
 
-    # Right pane: clean test suite output (heavy hard negatives!)
+    # Right pane: clean test suite output + git diff --stat bars + hash digests (heavy hard negatives!)
     lines.append(_line_with_match(right_x + 24, 96, f"$ pnpm test --filter {workspace.lower()}", [], max_w=right_w - 48, font_size=font_sz, monospace=True, fg=fg))
     ry = 148
-    for tline in random_test_pass_lines(rng, min(26, (height - 200) // (step + 4))):
+    right_negatives = random_test_pass_lines(rng, 10) + random_git_diffstat_lines(rng, 5) + [
+        f"sha256:{random_git_sha(rng, 10)}   {random_build_tag(rng)}",
+        f"ok format {rng.randint(10, 60)} ms   {random_build_tag(rng)}",
+    ]
+    for tline in right_negatives[: min(24, (height - 200) // (step + 4))]:
         lines.append(_line_with_match(right_x + 24, ry, tline, [], max_w=right_w - 48, font_size=font_sz, monospace=True, fg=fg))
         ry += step + 4
 
@@ -960,12 +965,19 @@ def _gen_tab_sidebar_leak(
     otp, _ = factory.secret("otp")
     api_key, _ = factory.secret(rng.choice(("openai", "github", "random_hyphen")))
 
-    leak_kind = rng.choice(("sidebar_name", "tab_otp", "tab_email", "sidebar_phone", "tab_secret"))
+    leak_kind = rng.choices(
+        ("sidebar_name", "tab_name", "tab_otp", "tab_email", "sidebar_phone", "tab_secret"),
+        weights=(0.35, 0.15, 0.15, 0.12, 0.12, 0.11),
+        k=1,
+    )[0]
     ws = rng.choice(WORKSPACE_NAMES)
 
     if leak_kind == "sidebar_name":
         lines.append(_line_with_match(18, 48, person.full_name, [(person.full_name, "person_name")], max_w=side_w - 30, font_size=16, monospace=False, fg=fg))
         lines.append(_line_with_match(side_w + 24, 46, "1  tmp", [], max_w=160, font_size=15, monospace=False, fg=fg))
+    elif leak_kind == "tab_name":
+        lines.append(_line_with_match(18, 48, ws, [], max_w=side_w - 30, font_size=16, monospace=False, fg=fg))
+        lines.append(_line_with_match(side_w + 24, 46, person.full_name, [(person.full_name, "person_name")], max_w=260, font_size=15, monospace=False, fg=fg))
     elif leak_kind == "tab_otp":
         lines.append(_line_with_match(18, 48, ws, [], max_w=side_w - 30, font_size=16, monospace=False, fg=fg))
         lines.append(_line_with_match(side_w + 24, 46, otp, [(otp, "otp")], max_w=180, font_size=15, monospace=False, fg=fg))
@@ -1010,7 +1022,8 @@ def _gen_clean_coding(
     extra_right = [
         (f"$ git rev-parse HEAD -> {random_git_sha(rng, 40)}", []),
         (f"request_id={random_uuid(rng)} status=200 latency=11.2ms", []),
-        (f"{random_build_tag(rng)}   {random_build_tag(rng)}   {random_build_tag(rng)}", []),
+        (f"{random_build_tag(rng)}   {random_build_tag(rng)}   sha256:{random_git_sha(rng, 10)}", []),
+        *[(d, []) for d in random_git_diffstat_lines(rng, 3)],
         ("Source: fixtures/local.json   read only   src/routes.ts", []),
         ("CaptureCoordinator -> AppModel -> ScreenRedactor (2560x1440 @ 30fps)", []),
         ("Placeholder config: OPENAI_API_KEY=${OPENAI_API_KEY} DB_PASS=<set-in-env>", []),
@@ -1027,14 +1040,14 @@ def _gen_clean_coding(
 
 
 LAYOUT_WEIGHTS = (
-    ("cli_agent_terminal", 0.22),
-    ("browser_workspace", 0.18),
-    ("split_ide_terminal", 0.14),
+    ("cli_agent_terminal", 0.20),
+    ("browser_workspace", 0.20),
+    ("split_ide_terminal", 0.12),
     ("maccy_clipboard", 0.12),
     ("web_form", 0.10),
-    ("tab_sidebar_leak", 0.08),
-    ("chat_notification", 0.05),
-    ("secrets_dashboard", 0.05),
+    ("tab_sidebar_leak", 0.12),
+    ("chat_notification", 0.04),
+    ("secrets_dashboard", 0.04),
     ("clean_coding", 0.06),
 )
 

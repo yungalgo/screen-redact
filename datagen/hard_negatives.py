@@ -225,7 +225,7 @@ TEST_MODULES = (
 
 
 def random_build_tag(rng: random.Random) -> str:
-    kind = rng.randrange(6)
+    kind = rng.randrange(9)
     if kind == 0:
         return f"build-{rng.randint(100000, 999999)}"
     if kind == 1:
@@ -236,7 +236,34 @@ def random_build_tag(rng: random.Random) -> str:
         return f"retry_after={rng.choice((30, 60, 120, 300, 600))}"
     if kind == 4:
         return f"localhost:{rng.choice((3000, 5173, 8000, 8042, 8080, 9000))}"
-    return f"pr-{rng.randint(100, 9999)}"
+    if kind == 5:
+        return f"pr-{rng.randint(100, 9999)}"
+    if kind == 6:
+        # Digest / hash prefixes that must NEVER be confused with user:secret credentials!
+        alg = rng.choice(("sha256", "sha1", "md5", "digest", "etag", "blob", "commit"))
+        return f"{alg}:{random_git_sha(rng, rng.choice((10, 12, 16, 32)))}"
+    if kind == 7:
+        return rng.choice(("python:3.12-slim", "node:20-alpine", "postgres:16-alpine", "redis:7-alpine", "ubuntu:22.04"))
+    return f"ok format {rng.randint(5, 95)} ms"
+
+
+def random_git_diffstat_lines(rng: random.Random, count: int) -> list[str]:
+    """Generate git diff --stat histogram lines (`18 ++++++++----`) that must NEVER be flagged."""
+    files = (
+        "src/routes.ts", "src/app.py", "src/worker.rs", "tests/unit.test.ts",
+        "pkg/cache/store.go", "docs/readme.md", "config/build.toml",
+    )
+    out: list[str] = []
+    for _ in range(count):
+        f = rng.choice(files)
+        n = rng.randint(2, 48)
+        plus = "+" * rng.randint(1, min(14, n))
+        minus = "-" * rng.randint(0, min(8, n))
+        if rng.random() < 0.5:
+            out.append(f"{f} | {n} {plus}{minus}")
+        else:
+            out.append(f"{n} {plus}{minus}")
+    return out
 
 
 def random_test_pass_lines(rng: random.Random, count: int) -> list[str]:

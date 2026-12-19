@@ -136,16 +136,27 @@ def train(args: argparse.Namespace):
     np.random.seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() and args.device == "cuda" else "cpu")
 
-    print(f"Loading tokenizer & backbone {args.backbone} on {device}...")
-    tokenizer = AutoTokenizer.from_pretrained(args.backbone, use_fast=True)
-    special_ids = resolve_special_ids(tokenizer)
+    if args.resume is not None:
+        print(f"Resuming weights from checkpoint {args.resume} on {device}...")
+        tokenizer = AutoTokenizer.from_pretrained(args.resume, use_fast=True)
+        special_ids = resolve_special_ids(tokenizer)
+        model, _ = Ettin2DForPII.load_checkpoint(
+            args.resume,
+            attn_implementation="sdpa" if device.type == "cuda" else "eager",
+            map_location="cpu",
+        )
+        model = model.to(device)
+    else:
+        print(f"Loading tokenizer & backbone {args.backbone} on {device}...")
+        tokenizer = AutoTokenizer.from_pretrained(args.backbone, use_fast=True)
+        special_ids = resolve_special_ids(tokenizer)
 
-    model = Ettin2DForPII.from_pretrained_backbone(
-        args.backbone,
-        coord_dim=args.coord_dim,
-        dropout=args.dropout,
-        attn_implementation="sdpa" if device.type == "cuda" else "eager",
-    ).to(device)
+        model = Ettin2DForPII.from_pretrained_backbone(
+            args.backbone,
+            coord_dim=args.coord_dim,
+            dropout=args.dropout,
+            attn_implementation="sdpa" if device.type == "cuda" else "eager",
+        ).to(device)
 
     train_ds = ScreenPIIDataset(
         args.data / "train.jsonl",
@@ -296,6 +307,7 @@ def main():
     parser.add_argument("--data", type=Path, required=True, help="Dataset v2 directory containing train/val/test.jsonl")
     parser.add_argument("--out", type=Path, required=True, help="Checkpoint output directory")
     parser.add_argument("--backbone", type=str, default=DEFAULT_BACKBONE)
+    parser.add_argument("--resume", type=Path, default=None, help="Optional checkpoint dir to fine-tune from")
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--grad-accum", type=int, default=2)

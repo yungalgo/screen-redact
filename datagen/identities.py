@@ -315,11 +315,16 @@ class IdentityFactory:
         unit = f"{unit_kind}{unit_val}" if unit_kind == "#" else f"{unit_kind} {unit_val}"
 
         city, st, zipcode = r.choice(self.cities)
-        city_state_zip = (
-            f"{city}, {st} {zipcode}"
-            if r.random() < 0.72
-            else f"{city}, {st}"
-        )
+        city_style = r.randrange(4)
+        if city_style == 0:
+            city_state_zip = f"{city}, {st} {zipcode}"
+        elif city_style == 1:
+            city_state_zip = f"{city}, {st}"
+        elif city_style == 2:
+            # Generic 2-word city names without state/ZIP (e.g. "River City", "Oak Town")
+            city_state_zip = f"{city} {r.choice(('City', 'Heights', 'Park', 'Springs', 'Bay'))}"
+        else:
+            city_state_zip = f"{city} {zipcode}"
 
         dob = f"{r.randint(1, 12):02d}/{r.randint(1, 28):02d}/{r.randint(1968, 2004)}"
         if r.random() < 0.25:
