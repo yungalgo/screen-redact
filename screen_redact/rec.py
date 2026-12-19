@@ -117,6 +117,7 @@ class Recognizer:
     def reset(self):
         self.cache: OrderedDict[tuple[int, int, bytes], _CachedReading] = OrderedDict()
         self.pos_cache: OrderedDict[tuple[int, int, int, int], tuple[np.ndarray, _CachedReading]] = OrderedDict()
+        self._region_cache: dict[tuple[int, int, int, int], OcrLine] = {}
         self.size = 0
         self.crops = 0
         self.misses = 0
@@ -202,13 +203,40 @@ class Recognizer:
             x += step
         return tiles
 
-    def __call__(self, bgr: np.ndarray, regions: Sequence[Region]) -> list[OcrLine]:
+    def __call__(
+        self,
+        bgr: np.ndarray,
+        regions: Sequence[Region],
+        *,
+        dirty_rects: Sequence[Region] | None = None,
+    ) -> list[OcrLine]:
         height, width = bgr.shape[:2]
         if len(regions) > 1024:
             raise ValueError("Too many text regions")
 
+        def _is_dirty(r: Region) -> bool:
+            if dirty_rects is None:
+                return True
+            if not dirty_rects:
+                return False
+            return any(
+                r.right > d.x and r.x < d.right and r.bottom > d.y and r.y < d.bottom
+                for d in dirty_rects
+            )
+
+        # Fast-path reuse for regions inside completely clean tiles (zero crop, zero cv2.norm!).
+        reused_lines: dict[Region, OcrLine] = {}
+        active_regions: list[Region] = []
+        for r in regions:
+            key_xywh = r.xywh()
+            cached_ln = self._region_cache.get(key_xywh)
+            if cached_ln is not None and not _is_dirty(r):
+                reused_lines[r] = cached_ln
+            else:
+                active_regions.append(r)
+
         parent_tiles: list[tuple[Region, list[Region]]] = [
-            (r, self._tile_region(r)) for r in regions
+            (r, self._tile_region(r)) for r in active_regions
         ]
         work_regions = [tile for _, tiles in parent_tiles for tile in tiles]
 
@@ -266,7 +294,7 @@ class Recognizer:
         while len(self.pos_cache) > 1024:
             self.pos_cache.popitem(last=False)
 
-        output: list[OcrLine] = []
+        fresh_lines: dict[Region, OcrLine] = {}
         for parent, tiles in parent_tiles:
             chunks: list[OcrLine] = []
             for t in tiles:
@@ -277,7 +305,15 @@ class Recognizer:
                 chunks.append(OcrLine(t, rd.text, rd.confidence, abs_spans))
             if len(chunks) == 1:
                 only = chunks[0]
-                output.append(OcrLine(parent, only.text, only.confidence, only.char_spans))
+                fresh_lines[parent] = OcrLine(parent, only.text, only.confidence, only.char_spans)
             else:
-                output.append(stitch_tiled_lines(parent, chunks))
+                fresh_lines[parent] = stitch_tiled_lines(parent, chunks)
+
+        output: list[OcrLine] = []
+        new_region_cache: dict[tuple[int, int, int, int], OcrLine] = {}
+        for r in regions:
+            ln = reused_lines[r] if r in reused_lines else fresh_lines[r]
+            output.append(ln)
+            new_region_cache[r.xywh()] = ln
+        self._region_cache = new_region_cache
         return output

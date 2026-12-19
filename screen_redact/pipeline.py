@@ -65,7 +65,7 @@ class ScreenRedactor:
         require_classifier: bool = False,
         blocklist_path: str | Path | None = None,
         classifier_threshold: float | None = None,
-        hold_frames: int = 8,
+        hold_frames: int = 3,
         fixed_rec: bool = True,
     ):
         root = Path(model_dir)
@@ -99,6 +99,8 @@ class ScreenRedactor:
     def reset(self):
         self.detector.reset()
         self.recognizer.reset()
+        if self.classifier is not None:
+            self.classifier.reset()
         self._held.clear()
         self._last_text_sig = None
         self._last_cls_spans = []
@@ -168,7 +170,7 @@ class ScreenRedactor:
         t0 = time.perf_counter()
         regions = self.detector(frame)
         t1 = time.perf_counter()
-        lines = self.recognizer(frame, regions)
+        lines = self.recognizer(frame, regions, dirty_rects=self.detector.last_dirty_rects)
         t2 = time.perf_counter()
         if len(lines) != len(regions):
             raise ValueError("Incomplete OCR recognition")
@@ -176,16 +178,12 @@ class ScreenRedactor:
         ordered = order_lines(lines, width, height)
 
         spans = scan_screen_floor(ordered, blocklist=self.blocklist)
-        cls_reused = 0
+        panes_run = 0
+        panes_cached = 0
         if self.classifier is not None and ordered:
-            sig = tuple((ln.region.x, ln.region.y, ln.region.w, ln.region.h, ln.text) for ln in ordered)
-            if sig == self._last_text_sig:
-                cls_spans = self._last_cls_spans
-                cls_reused = 1
-            else:
-                cls_spans = self.classifier(ordered, width, height)
-                self._last_text_sig = sig
-                self._last_cls_spans = cls_spans
+            cls_spans = self.classifier(ordered, width, height)
+            panes_run = self.classifier.last_panes_run
+            panes_cached = self.classifier.last_panes_cached
             spans.extend(cls_spans)
         t3 = time.perf_counter()
 
@@ -195,7 +193,8 @@ class ScreenRedactor:
             "regions": len(regions),
             "lines": len(ordered),
             "spans": len(spans),
-            "cls_reused": cls_reused,
+            "panes_run": panes_run,
+            "panes_cached": panes_cached,
             "det_ms": round((t1 - t0) * 1000.0, 1),
             "rec_ms": round((t2 - t1) * 1000.0, 1),
             "cls_ms": round((t3 - t2) * 1000.0, 1),
@@ -216,7 +215,9 @@ class ScreenRedactor:
             raise ValueError("No readable text on a nonuniform image")
 
         decision = spans_to_masks(ordered, spans, width, height)
-        if self._hold_frames <= 0:
+        # Never leave stale ghost boxes behind during scrolling/window movement (dirty_tiles >= 2)!
+        if self._hold_frames <= 0 or self.detector.last_dirty_tiles >= 2:
+            self._held.clear()
             return decision
 
         kept: dict[Box, int] = {}

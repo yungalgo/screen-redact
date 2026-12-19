@@ -1,4 +1,8 @@
-from screen_redact.ordering import merge_same_row_lines, order_lines
+from screen_redact.ordering import (
+    merge_same_row_lines,
+    order_lines,
+    split_spatial_panes,
+)
 from screen_redact.types import CharSpan, OcrLine, Region
 
 
@@ -62,3 +66,15 @@ def test_merge_same_row_words_rejoins_large_browser_font_boxes():
     assert merged[0].text == "142 Example Way, Test City"
     assert len(merged[0].char_spans) == len(merged[0].text)
     assert merged[0].region.x == 739 and merged[0].region.right == 1222
+
+
+def test_split_spatial_panes_separates_left_and_right_columns():
+    lines = [
+        OcrLine(Region(40, 120, 400, 20), "L1", 0.99),
+        OcrLine(Region(40, 600, 400, 20), "L2", 0.99),
+        OcrLine(Region(40, 1100, 400, 20), "L3", 0.99),
+        OcrLine(Region(1400, 120, 400, 20), "R1", 0.99),
+        OcrLine(Region(1400, 600, 400, 20), "R2", 0.99),
+    ]
+    panes = split_spatial_panes(lines, 2560, 1440)
+    assert panes == [[0, 1, 2], [3, 4]]

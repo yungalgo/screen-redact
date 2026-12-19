@@ -216,7 +216,7 @@ def main():
     if args.capture and sys.platform != "win32":
         raise RuntimeError("Live DirectShow capture requires Windows")
 
-    cv2.setNumThreads(1)
+    cv2.setNumThreads(4)
     delay_ms = load_delay_ms()
 
     model_dir = required_env("SCREEN_REDACT_MODEL_DIR")

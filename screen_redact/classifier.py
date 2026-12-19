@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from .encoding import (
     probs_to_spans,
     resolve_special_ids,
 )
+from .ordering import split_spatial_panes
 from .types import OcrLine, TextSpan
 
 
@@ -55,7 +57,12 @@ class Ettin2DClassifier:
         self.threshold = float(
             threshold if threshold is not None else meta.get("threshold", 0.35)
         )
+        self.threshold_keep = float(meta.get("threshold_keep", max(0.15, self.threshold * 0.55)))
         self.buckets = tuple(int(b) for b in meta.get("buckets", DEFAULT_BUCKETS))
+        self._pane_cache: OrderedDict[tuple, list[tuple[int, int, int, float]]] = OrderedDict()
+        self._active_line_keys: set[tuple[int, int, str]] = set()
+        self.last_panes_run = 0
+        self.last_panes_cached = 0
         if all(k in meta for k in ("cls_id", "sep_id", "pad_id", "newline_id")):
             self.special_ids = SpecialIds(
                 cls_id=int(meta["cls_id"]),
@@ -88,6 +95,12 @@ class Ettin2DClassifier:
 
         self.input_names = [inp.name for inp in self.session.get_inputs()]
         self.output_name = self.session.get_outputs()[0].name
+
+    def reset(self):
+        self._pane_cache.clear()
+        self._active_line_keys.clear()
+        self.last_panes_run = 0
+        self.last_panes_cached = 0
 
     def prime(self):
         """Warm all bucketed sequence lengths before capture starts."""
@@ -154,20 +167,72 @@ class Ettin2DClassifier:
 
         return encoded, max_probs
 
+    def classify_panes(
+        self,
+        lines: Sequence[OcrLine],
+        screen_w: int,
+        screen_h: int,
+    ) -> list[TextSpan]:
+        """Classify XY-cut ordered lines per spatial pane with pane caching & Schmitt hysteresis."""
+        if not lines:
+            self._active_line_keys.clear()
+            self.last_panes_run = 0
+            self.last_panes_cached = 0
+            return []
+
+        panes = split_spatial_panes(lines, screen_w, screen_h)
+        all_spans: list[TextSpan] = []
+        next_active: set[tuple[int, int, str]] = set()
+        panes_run = 0
+        panes_cached = 0
+
+        for idx_group in panes:
+            sub_lines = [lines[i] for i in idx_group]
+            pane_sig = tuple(
+                (ln.region.x >> 4, ln.region.y >> 4, ln.text) for ln in sub_lines
+            )
+            cached = self._pane_cache.get(pane_sig)
+            if cached is not None:
+                self._pane_cache.move_to_end(pane_sig)
+                panes_cached += 1
+                raw_local = cached
+            else:
+                panes_run += 1
+                encoded, probs = self.predict_probs(sub_lines, screen_w, screen_h)
+                if len(probs) == 0:
+                    raw_local = []
+                else:
+                    cand = probs_to_spans(
+                        sub_lines,
+                        encoded,
+                        probs,
+                        threshold=min(self.threshold, self.threshold_keep),
+                        expand_subwords=True,
+                        source="ettin2d",
+                    )
+                    raw_local = [(sp.line_index, sp.start, sp.end, sp.score) for sp in cand]
+                self._pane_cache[pane_sig] = raw_local
+                while len(self._pane_cache) > 64:
+                    self._pane_cache.popitem(last=False)
+
+            for local_li, s, e, score in raw_local:
+                global_li = idx_group[local_li]
+                ln = lines[global_li]
+                lkey = (ln.region.x >> 5, ln.region.y >> 5, ln.text)
+                was_active = lkey in self._active_line_keys
+                if score >= self.threshold or (was_active and score >= self.threshold_keep):
+                    all_spans.append(TextSpan(global_li, s, e, "ettin2d", score))
+                    next_active.add(lkey)
+
+        self._active_line_keys = next_active
+        self.last_panes_run = panes_run
+        self.last_panes_cached = panes_cached
+        return all_spans
+
     def __call__(
         self,
         lines: Sequence[OcrLine],
         screen_w: int,
         screen_h: int,
     ) -> list[TextSpan]:
-        encoded, probs = self.predict_probs(lines, screen_w, screen_h)
-        if len(probs) == 0:
-            return []
-        return probs_to_spans(
-            lines,
-            encoded,
-            probs,
-            threshold=self.threshold,
-            expand_subwords=True,
-            source="ettin2d",
-        )
+        return self.classify_panes(lines, screen_w, screen_h)

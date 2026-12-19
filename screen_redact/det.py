@@ -15,6 +15,8 @@ DET_SHA256 = "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
 
 _TILE_W = 704
 _TILE_H = 416
+_FULL_W = 1920
+_FULL_H = 1088
 _TILES_1440P = tuple(
     (tx, ty, _TILE_W, _TILE_H)
     for ty in (0, 320, 672, 1024)
@@ -111,6 +113,7 @@ class Detector:
         self.unclip_ratio = unclip_ratio
         self.noise_tol = noise_tol
         self.last_dirty_tiles = 0
+        self.last_dirty_rects: list[Region] = []
         self.reset()
 
     def reset(self):
@@ -119,6 +122,7 @@ class Detector:
         self.tiles_run = 0
         self.tiles_skipped = 0
         self.last_dirty_tiles = 0
+        self.last_dirty_rects = []
 
     def prime(self):
         self.tile1_session.run(
@@ -132,7 +136,7 @@ class Detector:
                 None, {self.input_name: np.zeros((4, 3, _TILE_H, _TILE_W), dtype=np.float32)}
             )
             self.full_session.run(
-                None, {self.input_name: np.zeros((1, 3, 1440, 2560), dtype=np.float32)}
+                None, {self.input_name: np.zeros((1, 3, _FULL_H, _FULL_W), dtype=np.float32)}
             )
 
     def _preprocess_one(self, bgr: np.ndarray) -> np.ndarray:
@@ -242,6 +246,7 @@ class Detector:
         h, w = bgr.shape[:2]
         if (w, h) != (2560, 1440):
             self.last_dirty_tiles = 1
+            self.last_dirty_rects = [Region(0, 0, w, h)]
             tensor = self._preprocess_one(bgr)
             (out,) = self.tile1_session.run(None, {self.input_name: tensor})
             return sorted(self._postprocess(out[0, 0], w, h), key=lambda p: (p.y, p.x))
@@ -263,9 +268,28 @@ class Detector:
         self.last_dirty_tiles = len(dirty)
         if len(dirty) >= 10:
             self.tiles_run += 16
-            tensor = self._preprocess_one(bgr)
+            self.last_dirty_rects = [Region(0, 0, w, h)]
+            # Detect at 1920x1088 (0.75x) for ~2x faster full-screen scrolling while rec crops
+            # from native 2560x1440 pixels.
+            small = cv2.resize(bgr, (_FULL_W, _FULL_H), interpolation=cv2.INTER_LINEAR)
+            tensor = cv2.dnn.blobFromImage(
+                small,
+                scalefactor=1.0 / 127.5,
+                mean=(127.5, 127.5, 127.5),
+                swapRB=False,
+                crop=False,
+            )
             (out,) = self.full_session.run(None, {self.input_name: tensor})
-            full_boxes = self._postprocess(out[0, 0], w, h)
+            sx = w / float(_FULL_W)
+            sy = h / float(_FULL_H)
+            raw_boxes = self._postprocess(out[0, 0], _FULL_W, _FULL_H)
+            full_boxes: list[Region] = []
+            for b in raw_boxes:
+                x0 = max(0, min(w - 4, int(b.x * sx)))
+                y0 = max(0, min(h - 6, int(b.y * sy)))
+                x1 = max(x0 + 4, min(w, int(np.ceil(b.right * sx))))
+                y1 = max(y0 + 6, min(h, int(np.ceil(b.bottom * sy))))
+                full_boxes.append(Region(x0, y0, x1 - x0, y1 - y0))
             for idx, (tx, ty, tw, th) in enumerate(_TILES_1440P):
                 self._tile_pixels[idx] = tile_views[idx].copy()
                 self._tile_boxes[idx] = [
@@ -275,6 +299,9 @@ class Detector:
                 ]
             return sorted(full_boxes, key=lambda p: (p.y, p.x))
 
+        self.last_dirty_rects = [
+            Region(*_TILES_1440P[idx]) for idx in dirty
+        ]
         if dirty:
             self._detect_tiles(tile_views, dirty)
 
