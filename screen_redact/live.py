@@ -28,7 +28,7 @@ FPS = 30
 def load_delay_ms() -> int:
     cfg = json.loads(Path(__file__).with_name("settings.json").read_text(encoding="utf-8"))
     delay = cfg["delay_ms"]
-    if type(delay) is not int or not 1 <= delay <= 1900:
+    if type(delay) is not int or not 1 <= delay <= 10_000:
         raise ValueError("Unusable buffer setting")
     return delay
 
@@ -107,13 +107,14 @@ def stream_dshow(
     mask_border = _parse_rgb_to_bgr("SCREEN_REDACT_MASK_BORDER_RGB", (80, 72, 64))
 
     with Gate(
-        scanner,
+        scanner.analyze_frame,
         width=WIDTH,
         height=HEIGHT,
         delay_ms=delay_ms,
         fps=FPS,
         input_timeout=5,
         prepare=scanner.warm,
+        resolve=scanner.resolve_frame,
         mask_fill=mask_fill,
         mask_border=mask_border,
     ) as gate:

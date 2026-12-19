@@ -6,8 +6,9 @@ dist/
 build/
 data/
 checkpoints/
-models/*.onnx
-models/*.onnx.data
+models/
+*.onnx
+*.onnx.data
 *.mp4
 *.mkv
 *.png

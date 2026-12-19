@@ -20,16 +20,14 @@ from .ctc import merge_nearby_boxes, span_to_box
 from .det import DET_MODEL, Detector
 from .floor import load_blocklist, scan_screen_floor
 from .gate import Masks
+from .ledger import FrameAnalysis, SessionLedger, ocr_fold, resolve_analysis_to_boxes
 from .ordering import order_lines
 from .rec import REC_MODEL, Recognizer
 from .types import Box, OcrLine, TextSpan
 
-# Fold common OCR character confusables when propagating a flagged secret across duplicate windows/popups.
-_OCR_FOLD_TABLE = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
-
 
 def _ocr_fold(text: str) -> str:
-    return text.translate(_OCR_FOLD_TABLE).casefold()
+    return ocr_fold(text)
 
 
 def propagate_flagged_spans(
@@ -155,6 +153,8 @@ class ScreenRedactor:
             self.classifier = None
 
         self.blocklist = load_blocklist(blocklist_path)
+        self.ledger = SessionLedger()
+        self._frame_seq = 0
         self._hold_frames = max(0, int(hold_frames))
         self._held: dict[Box, int] = {}
         self._last_text_sig: tuple[tuple[int, int, int, int, str], ...] | None = None
@@ -172,6 +172,8 @@ class ScreenRedactor:
         self.recognizer.reset()
         if self.classifier is not None:
             self.classifier.reset()
+        self.ledger.reset()
+        self._frame_seq = 0
         self._held.clear()
         self._last_text_sig = None
         self._last_cls_spans = []
@@ -319,3 +321,43 @@ class ScreenRedactor:
         while len(self._debug_history) > 64:
             self._debug_history.popitem(last=False)
         return final
+
+    def analyze_frame(self, frame: np.ndarray) -> FrameAnalysis:
+        """Analyze one frame immediately in the worker and record verdicts into SessionLedger.
+
+        Used with `Gate(..., resolve=scanner.resolve_frame)` so painting happens right before
+        release using all future lookahead frames captured inside the buffer window.
+        """
+        height, width = frame.shape[:2]
+        ordered, spans = self.scan_lines(frame)
+
+        if (
+            len(ordered) >= 5
+            and not any(ln.text and ln.confidence > 0.5 for ln in ordered)
+            and cv2.norm(frame, np.broadcast_to(frame[0, 0], frame.shape), cv2.NORM_INF) != 0
+        ):
+            raise ValueError("No readable text on a nonuniform image")
+
+        self._frame_seq += 1
+        analysis = FrameAnalysis(
+            frame_seq=self._frame_seq,
+            width=width,
+            height=height,
+            ordered=tuple(ordered),
+            spans=tuple(spans),
+            dirty_tiles=self.detector.last_dirty_tiles,
+            stats=dict(self.last_stats),
+        )
+        self.ledger.record(analysis)
+        return analysis
+
+    def resolve_frame(self, analysis: FrameAnalysis) -> Masks:
+        """Resolve final retroactive Masks for an older buffered frame right before OBS release."""
+        masks, resolved_spans = resolve_analysis_to_boxes(
+            self.ledger, analysis, spans_to_masks
+        )
+        stats = {**analysis.stats, "ledger": self.ledger.confirmed_count}
+        self._debug_history[masks.boxes] = (list(analysis.ordered), resolved_spans, stats)
+        while len(self._debug_history) > 64:
+            self._debug_history.popitem(last=False)
+        return masks

@@ -80,7 +80,7 @@ def play(scan, publisher, delay: int):
                 count += 1
             if errors or count != FRAMES:
                 raise RuntimeError("Interrupted synthetic stream")
-            sleep(min(SLOTS / RATE, (2000 - delay) / 1000))
+            sleep(SLOTS / RATE)
         finally:
             publisher.black()
             gate.end()

@@ -37,10 +37,12 @@ class _Job:
     original: bytes = field(repr=False)
     expires: int
     result: bytes | None = field(default=None, repr=False)
+    analysis: object | None = field(default=None, repr=False)
     boxes: tuple[Box, ...] = ()
     ready: int = 0
     cost: int = 0
     failure: str = ""
+    refs: int = 0
 
 
 def paint(
@@ -115,16 +117,18 @@ class Gate:
         fps: int = 30,
         input_timeout: float | None = None,
         prepare=None,
+        resolve=None,
         mask_fill: tuple[int, int, int] = (0, 0, 0),
         mask_border: tuple[int, int, int] | None = None,
     ):
         if (
             not all(type(v) is int and v > 0 for v in (width, height, delay_ms, fps))
-            or delay_ms > 2000
+            or delay_ms > 10_000
         ):
             raise ValueError("Invalid geometry, rate or delay")
         self._input_timeout = input_timeout
         self._scan = scan
+        self._resolve = resolve
         self._mask_fill = mask_fill
         self._mask_border = mask_border
         self._delay = delay_ms * 1_000_000
@@ -192,9 +196,14 @@ class Gate:
             ):
                 job = self._last
                 job.expires = due
+                job.refs += 1
                 same = True
             else:
-                job = _Job(pixels, due)
+                if self._last is not None and self._last.refs <= 0:
+                    self._last.original = b""
+                    self._last.analysis = None
+                    self._last.result = None
+                job = _Job(pixels, due, refs=1)
                 self._last = job
                 self._work.append(job)
             self._slots.append((self.accepted, stamp, due, job, same))
@@ -224,27 +233,37 @@ class Gate:
                     continue
                 self._in_flight = 1
             err_type = ""
+            analysis_obj = None
             try:
                 original = np.frombuffer(job.original, np.uint8).reshape(self._shape)
                 verdict = self._scan(original)
-                output = paint(
-                    job.original,
-                    self._shape,
-                    verdict,
-                    fill=self._mask_fill,
-                    border=self._mask_border,
-                )
-                boxes = verdict.boxes
+                if self._resolve is None:
+                    output = paint(
+                        job.original,
+                        self._shape,
+                        verdict,
+                        fill=self._mask_fill,
+                        border=self._mask_border,
+                    )
+                    boxes = verdict.boxes
+                else:
+                    if verdict is None:
+                        raise ValueError("Missing frame analysis")
+                    output = None
+                    boxes = ()
+                    analysis_obj = verdict
                 error = ""
             except Exception as exc:  # noqa: BLE001 — fail closed to black without leaking screen text
                 # Never forward exception text; only store exception class name.
                 output, boxes, error = None, (), "scan_error"
+                analysis_obj = None
                 err_type = type(exc).__name__
             with self._cv:
                 self._in_flight = 0
                 if self._cancel:
                     return
                 job.result, job.boxes, job.failure = output, boxes, error
+                job.analysis = analysis_obj
                 job.ready = perf_counter_ns()
                 job.cost = job.ready - start
                 self.analyzed += 1
@@ -260,13 +279,17 @@ class Gate:
                     skipped.failure = "overload"
                     skipped.original = b""
                     self.expired += 1
-                if job is not self._last:
+                if self._resolve is None and job is not self._last:
                     job.original = b""
 
     def end(self):
         """Seal the input, preserving outstanding decisions through final output."""
         with self._cv:
             self._ended = True
+            if self._last is not None and self._last.refs <= 0:
+                self._last.original = b""
+                self._last.analysis = None
+                self._last.result = None
             self._last = None
             self._cv.notify_all()
 
@@ -290,6 +313,7 @@ class Gate:
             boxes = self._cover
             cost = 0
             if job is not None:
+                job.refs -= 1
                 if self._work and self._work[0] is job and job.expires == due:
                     self._work.popleft()
                     job.failure = "expired"
@@ -298,13 +322,47 @@ class Gate:
                     status = "overload"
                 elif not job.ready or job.ready > due:
                     status = "late"
-                elif job.failure or job.result is None:
+                elif job.failure:
+                    status = "scan_error"
+                elif self._resolve is not None:
+                    if job.analysis is None or not job.original:
+                        status = "scan_error"
+                    else:
+                        try:
+                            resolved_verdict = self._resolve(job.analysis)
+                            if (
+                                job.result is not None
+                                and job.boxes == resolved_verdict.boxes
+                            ):
+                                pixels = job.result
+                                boxes = job.boxes
+                            else:
+                                pixels = paint(
+                                    job.original,
+                                    self._shape,
+                                    resolved_verdict,
+                                    fill=self._mask_fill,
+                                    border=self._mask_border,
+                                )
+                                boxes = resolved_verdict.boxes
+                                job.result = pixels
+                                job.boxes = boxes
+                            status = "checked"
+                            cost = job.cost
+                        except Exception as exc:  # noqa: BLE001 — fail closed to black
+                            self.last_error_type = type(exc).__name__
+                            status = "scan_error"
+                elif job.result is None:
                     status = "scan_error"
                 else:
                     pixels = job.result
                     boxes = job.boxes
                     status = "checked"
                     cost = job.cost
+                if job.refs <= 0 and job is not self._last:
+                    job.original = b""
+                    job.analysis = None
+                    job.result = None
             return Output(
                 seq, stamp, due, perf_counter_ns(), status, boxes, pixels, cost, reused
             )

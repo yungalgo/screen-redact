@@ -188,7 +188,7 @@ class Publisher:
         if not output.captured_ns < output.deadline_ns <= output.released_ns <= now:
             self.black()
             raise ValueError("Invalid release clock")
-        if now - output.captured_ns > 2_000_000_000:
+        if now - output.captured_ns > 12_000_000_000:
             self.black()
             raise TimeoutError("Stream over budget")
         if self._previous is output.bgr:

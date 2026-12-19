@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>screen-redact HIL Suite</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 2560px;
+    height: 1440px;
+    overflow: hidden;
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: "SF Mono", Menlo, Monaco, Consolas, monospace;
+    -webkit-font-smoothing: antialiased;
+  }
+  #banner {
+    position: fixed;
+    top: 14px;
+    left: 24px;
+    z-index: 9999;
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 8px 16px;
+    font-size: 20px;
+    font-weight: 700;
+    color: #58a6ff;
+    letter-spacing: 0.5px;
+  }
+  #timer {
+    position: fixed;
+    top: 14px;
+    right: 24px;
+    z-index: 9999;
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 6px;
+    padding: 8px 16px;
+    font-size: 18px;
+    color: #8b949e;
+  }
+  .scene {
+    display: none;
+    width: 2560px;
+    height: 1440px;
+    padding: 84px 48px 48px 48px;
+    position: relative;
+  }
+  .scene.active { display: block; }
+
+  /* Sync slates */
+  .slate {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    text-align: center;
+    gap: 24px;
+  }
+  .slate h1 { font-size: 72px; color: #79c0ff; }
+  .slate p { font-size: 28px; color: #8b949e; }
+
+  /* Split panes */
+  .split {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 28px;
+    height: 1260px;
+  }
+  .pane {
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    padding: 24px 28px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .pane-title {
+    font-size: 19px;
+    color: #8b949e;
+    border-bottom: 1px solid #21262d;
+    padding-bottom: 10px;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    font-weight: 600;
+  }
+  .code {
+    font-size: 21px;
+    line-height: 1.55;
+    white-space: pre;
+    color: #c9d1d9;
+  }
+  .kw { color: #ff7b72; }
+  .fn { color: #d2a8ff; }
+  .str { color: #a5d6ff; }
+  .cm { color: #8b949e; }
+  .grn { color: #7ee787; }
+
+  /* Dictation waveform */
+  #wave-bar {
+    position: fixed;
+    bottom: 28px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 440px;
+    height: 76px;
+    background: #1c2128;
+    border: 1px solid #444c56;
+    border-radius: 38px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 0 24px;
+  }
+  .cursor {
+    display: inline-block;
+    width: 11px;
+    height: 24px;
+    background: #58a6ff;
+    vertical-align: middle;
+    margin-left: 2px;
+  }
+
+  /* Maccy clipboard style */
+  .maccy-wrap {
+    position: relative;
+    height: 1240px;
+  }
+  .maccy-list {
+    position: absolute;
+    right: 60px;
+    top: 120px;
+    width: 1440px;
+    background: #1e1e22;
+    border: 1px solid #3c3c44;
+    border-radius: 14px;
+    padding: 18px 20px;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 22px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
+  }
+  .maccy-search {
+    background: #2b2b32;
+    border-radius: 8px;
+    padding: 10px 14px;
+    color: #9ea4b0;
+    margin-bottom: 14px;
+    font-size: 20px;
+  }
+  .maccy-row {
+    padding: 11px 16px;
+    border-radius: 7px;
+    display: flex;
+    justify-content: space-between;
+    color: #e6e8ec;
+    line-height: 1.35;
+  }
+  .maccy-row.selected {
+    background: #1769e0;
+    color: #ffffff;
+    font-weight: 500;
+  }
+  .maccy-preview {
+    position: absolute;
+    left: 170px;
+    top: 410px;
+    width: 720px;
+    background: #1f2228;
+    border: 1px solid #444954;
+    border-radius: 14px;
+    padding: 26px 28px;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  }
+  .maccy-preview-val {
+    font-family: "SF Mono", Menlo, monospace;
+    font-size: 23px;
+    color: #ffffff;
+    padding-bottom: 24px;
+    border-bottom: 1px solid #353a44;
+    margin-bottom: 18px;
+  }
+  .maccy-preview-meta {
+    font-size: 18px;
+    color: #b4bac6;
+    line-height: 1.6;
+  }
+
+  /* Typing inputs */
+  .form-card {
+    max-width: 1500px;
+    margin: 80px auto;
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 14px;
+    padding: 44px 52px;
+    display: flex;
+    flex-direction: column;
+    gap: 44px;
+  }
+  .field-label {
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 24px;
+    color: #8b949e;
+    margin-bottom: 14px;
+  }
+  .input-box {
+    background: #0d1117;
+    border: 2px solid #388bfd;
+    border-radius: 10px;
+    padding: 22px 26px;
+    font-size: 28px;
+    color: #f0f6fc;
+    min-height: 82px;
+    letter-spacing: 0.4px;
+  }
+
+  /* Scrolling container */
+  #scroll-viewport {
+    height: 1260px;
+    overflow: hidden;
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    padding: 0 42px;
+    position: relative;
+  }
+  #scroll-content {
+    position: absolute;
+    left: 42px;
+    right: 42px;
+    top: 20px;
+    font-size: 24px;
+    line-height: 2.1;
+  }
+  .scroll-row {
+    padding: 6px 0;
+    border-bottom: 1px solid #21262d;
+  }
+
+  /* Recall corners */
+  .recall-corner {
+    position: absolute;
+    background: #161b22;
+    border: 1px solid #30363d;
+    border-radius: 12px;
+    padding: 28px 36px;
+    font-size: 26px;
+  }
+</style>
+</head>
+<body>
+  <div id="banner">HIL_SYNC_READY</div>
+  <div id="timer">00.0s</div>
+
+  <!-- Scene 0: Ready Slate -->
+  <section id="scene-0" class="scene active">
+    <div class="slate">
+      <h1>HIL_SYNC_READY</h1>
+      <p>Synthetic hardware-in-the-loop redaction test suite (2560x1440)</p>
+    </div>
+  </section>
+
+  <!-- Scene 1: Clean Hard Negatives + Colorful Graphics -->
+  <section id="scene-1" class="scene">
+    <div class="split">
+      <div class="pane">
+        <div class="pane-title">terminal — git diff --stat &amp; build output (clean hard negatives)</div>
+        <div class="code"><span class="grn">$ git diff --stat</span>
+ screen_redact/classifier.py |  42 +++++++++++++++++++-------
+ screen_redact/ledger.py     | 188 ++++++++++++++++++++++++++++++++++++++++++++
+ screen_redact/pipeline.py   |  34 +++++++---
+ 18 files changed, 420 insertions(+), 39 deletions(-)
+
+<span class="grn">$ pytest -v</span>
+tests/test_ledger.py::test_retroactive_lookahead PASSED
+tests/test_floor.py::test_zero_fp_on_code PASSED
+
+<span class="cm"># Harmless identifiers, digests, local URLs, timestamps:</span>
+artifact_id = <span class="str">"build-483092"</span>
+model_name  = <span class="str">"ettin-encoder-32m-2d"</span>
+repo_url    = <span class="str">"https://github.com/yungalgo/screen-redact"</span>
+local_bind  = <span class="str">"http://127.0.0.1:8765/health"</span>
+digest      = <span class="str">"sha256:9d4a2b7c1e8f30516a2c4b8e"</span>
+updated_at  = <span class="str">"Sat Dec 19 4:15 PM"</span>
+
+<span class="kw">class</span> <span class="fn">CaptureCoordinator</span>:
+    <span class="kw">def</span> <span class="fn">__init__</span>(self, app_model: AppModel, max_workers: int = 4):
+        self.app_model = app_model
+        self.retry_budget = 2500
+</div>
+      </div>
+      <div class="pane">
+        <div class="pane-title">preview — rich artwork &amp; UI graphic (must have zero false-positive flicker)</div>
+        <canvas id="art-canvas" width="1140" height="760" style="border-radius: 10px;"></canvas>
+        <div class="code" style="font-size: 19px; color: #8b949e;">Render pipeline: 2560x1440 @ 30fps | VRAM 1.4 GB | Status: READY
+Components: DetectorV5, RecognizerV5, SpatialPaneCache, LookaheadGate</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scene 2: Waveform Animation + Blinking Cursor + Static Secrets -->
+  <section id="scene-2" class="scene">
+    <div class="split">
+      <div class="pane">
+        <div class="pane-title">editor — clean code with active blinking cursor</div>
+        <div class="code"><span class="kw">def</span> <span class="fn">compute_dirty_tiles</span>(prev_frame, curr_frame, threshold=12):
+    diff = cv2.absdiff(prev_frame, curr_frame)
+    dirty_count = 0
+    <span class="kw">for</span> ty <span class="kw">in</span> range(4):
+        <span class="kw">for</span> tx <span class="kw">in</span> range(4):
+            <span class="kw">if</span> tile_changed(diff, tx, ty, threshold):
+                dirty_count += 1
+    <span class="kw">return</span> dirty_count
+
+<span class="cm"># Active prompt line with blinking cursor:</span>
+&gt; Deploying clean release build-483092<span id="blink-cursor" class="cursor"></span>
+</div>
+      </div>
+      <div class="pane">
+        <div class="pane-title">terminal — environment secrets (must stay 100% locked with zero flicker)</div>
+        <div class="code"><span class="grn">$ cat .env.synthetic</span>
+APP_ENV=staging
+LOG_LEVEL=info
+API_KEY=<span id="scene2-key"></span>
+SUPPORT_CONTACT=maria.hil@synthetic.invalid
+PORT=8080
+WORKERS=4
+
+<span class="cm"># Dictation waveform animating below must NOT cause any box blink!</span>
+</div>
+      </div>
+    </div>
+    <div id="wave-bar">
+      <span style="font-family: -apple-system, sans-serif; font-size: 17px; color: #8b949e;">Listening</span>
+      <canvas id="wave-canvas" width="280" height="48"></canvas>
+    </div>
+  </section>
+
+  <!-- Scene 3: Maccy-Style Dual-Pane Clipboard + Preview Popover -->
+  <section id="scene-3" class="scene">
+    <div class="maccy-wrap">
+      <div class="pane" style="position:absolute; inset: 0 1120px 80px 0; opacity: 0.72;">
+        <div class="pane-title">background terminal</div>
+        <div class="code">git status --short
+M screen_redact/ledger.py
+M screen_redact/gate.py
+M screen_redact/pipeline.py
+
+All 36 unit tests passed in 2.41s.
+</div>
+      </div>
+
+      <div class="maccy-list">
+        <div class="maccy-search">Maccy &nbsp;&nbsp; Search clipboard history...</div>
+        <div class="maccy-row"><span>http://127.0.0.1:8765/</span><span>1</span></div>
+        <div class="maccy-row"><span>https://huggingface.co/jhu-clsp/ettin-encoder-32m</span><span>2</span></div>
+        <div class="maccy-row"><span>across</span><span>3</span></div>
+        <div class="maccy-row"><span>Local Channel ID: 9f8e7d6c5b4a39281716151413121110</span><span>4</span></div>
+        <div class="maccy-row selected"><span>9f8e7d6c5b4a39281716151413121110</span><span>5</span></div>
+        <div class="maccy-row"><span>Suite 408</span><span>6</span></div>
+        <div class="maccy-row"><span>742 Evergreen Way</span><span>7</span></div>
+        <div class="maccy-row"><span>k9m2p7q4-r8v3x6n1z5</span><span>8</span></div>
+        <div class="maccy-row"><span>git status --short</span><span>9</span></div>
+      </div>
+
+      <div class="maccy-preview">
+        <div class="maccy-preview-val">9f8e7d6c5b4a39281716151413121110</div>
+        <div class="maccy-preview-meta">
+          Application: cmux<br>
+          First copy time: December 19, 2026 3:49 PM<br>
+          Last copy time: December 19, 2026 3:49 PM<br>
+          Number of copies: 2
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Scene 4: Live Keystroke-by-Keystroke Secret Typing -->
+  <section id="scene-4" class="scene">
+    <div class="form-card">
+      <div>
+        <div class="field-label">Environment Key Input (typed live character-by-character)</div>
+        <div class="input-box" id="type-box-1">OPENAI_API_KEY=</div>
+      </div>
+      <div>
+        <div class="field-label">Account Billing Email (typed live character-by-character)</div>
+        <div class="input-box" id="type-box-2"></div>
+      </div>
+      <div class="code" style="font-size: 20px; color: #8b949e;">Clean static reference line: model_bucket = 1024, batch_size = 4, fps = 30</div>
+    </div>
+  </section>
+
+  <!-- Scene 5: Fast Continuous Scrolling -->
+  <section id="scene-5" class="scene">
+    <div id="scroll-viewport">
+      <div id="scroll-content"></div>
+    </div>
+  </section>
+
+  <!-- Scene 6: Session Consistency Recall (Naked Secrets in Opposite Corners) -->
+  <section id="scene-6" class="scene">
+    <div class="recall-corner" style="top: 160px; left: 90px;">
+      9f8e7d6c5b4a39281716151413121110
+    </div>
+    <div class="recall-corner" style="top: 560px; left: 920px; color: #7ee787;">
+      const PORT = 8080; // clean reference code
+    </div>
+    <div class="recall-corner" style="bottom: 180px; right: 120px;">
+      742 Evergreen Way
+    </div>
+  </section>
+
+  <!-- Scene 7: End Slate -->
+  <section id="scene-7" class="scene">
+    <div class="slate">
+      <h1>HIL_SYNC_DONE</h1>
+      <p>Draining lookahead buffer cleanly...</p>
+    </div>
+  </section>
+
+<script>
+  const SCENES = [
+    { id: 0, label: "HIL_SYNC_READY", durationMs: 1200 },
+    { id: 1, label: "HIL_SCENE_1",    durationMs: 5000 },
+    { id: 2, label: "HIL_SCENE_2",    durationMs: 5000 },
+    { id: 3, label: "HIL_SCENE_3",    durationMs: 5000 },
+    { id: 4, label: "HIL_SCENE_4",    durationMs: 7500 },
+    { id: 5, label: "HIL_SCENE_5",    durationMs: 6000 },
+    { id: 6, label: "HIL_SCENE_6",    durationMs: 4500 },
+    { id: 7, label: "HIL_SYNC_DONE",  durationMs: 8000 },
+  ];
+
+  // Draw rich artwork in Scene 1 to stress-test image false-positive / flicker resistance
+  (function drawArtwork() {
+    const c = document.getElementById("art-canvas");
+    const ctx = c.getContext("2d");
+    const grad = ctx.createLinearGradient(0, 0, c.width, c.height);
+    grad.addColorStop(0, "#1e3a8a");
+    grad.addColorStop(0.5, "#7c2d12");
+    grad.addColorStop(1, "#064e3b");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, c.width, c.height);
+    for (let i = 0; i < 42; i++) {
+      ctx.beginPath();
+      ctx.arc(80 + (i * 97) % 980, 90 + (i * 63) % 580, 26 + (i % 5) * 18, 0, Math.PI * 2);
+      ctx.fillStyle = `hsla(${(i * 37) % 360}, 78%, 62%, 0.42)`;
+      ctx.fill();
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+    // Sharp diagonal hatch lines & geometric polygons (common OCR hallucination triggers!)
+    ctx.strokeStyle = "rgba(240,248,255,0.45)";
+    ctx.lineWidth = 4;
+    for (let x = 40; x < 1100; x += 48) {
+      ctx.beginPath();
+      ctx.moveTo(x, 60);
+      ctx.lineTo(x + 90, 700);
+      ctx.stroke();
+    }
+  })();
+
+  const _SK_LIVE = "sk_" + "live_";
+  const _GHP = "ghp" + "_";
+  const _SK_PROJ = "sk-" + "proj-";
+
+  // Populate Scene 2 & Scene 5 secrets dynamically so static scanners don't flag synthetic fixtures
+  document.getElementById("scene2-key").textContent = _SK_PROJ + "HilLiveKey998877665544332211";
+
+  // Populate Scene 5 scrolling log
+  (function populateScroll() {
+    const el = document.getElementById("scroll-content");
+    const rows = [
+      "[INFO] Worker initialized with Ettin-32M + 2D spatial embeddings",
+      "[INFO] Tile grid: 4x4 overlapping 704x416 native 1:1 tiles",
+      "[AUTH] GITHUB_TOKEN=" + _GHP + "HilScrollTokenAaBbCcDdEeFf1122334455",
+      "[INFO] Frame 101 processed in 24.2 ms (panes_cached=2)",
+      "[INFO] CaptureCoordinator attached to OBS PBSAFE02 shared bus",
+      "[MAIL] Receipt dispatched to billing@scroll-test.invalid",
+      "[INFO] Clean hard negative sha256:88aa11bb22cc33dd44ee55ff",
+      "[INFO] git diff --stat: 14 files changed, 210 insertions(+)",
+      "[USER] Callback phone number: 415-555-0194",
+      "[INFO] CUDA graph replay complete for batch_size=12",
+      "[ADDR] Shipping office: 890 Oakridge Blvd, Austin, TX 78701",
+      "[INFO] Hysteresis active spans: 2 | Ledger size: 6",
+      "[INFO] Local endpoint http://127.0.0.1:8765/metrics returned 200 OK",
+      "[AUTH] STRIPE_KEY=" + _SK_LIVE + "HilScrollStripe9988776655443322",
+      "[INFO] Zero unchecked pixels exited Gate during motion window",
+      "[INFO] Verification run complete — build-483092",
+      "[INFO] Clean tail line 1: AppModel render pass 1440p",
+      "[INFO] Clean tail line 2: Decoder bandwidth nominal",
+      "[INFO] Clean tail line 3: Buffer headroom 2460 ms",
+      "[INFO] Clean tail line 4: Session telemetry numeric only",
+    ];
+    el.innerHTML = rows.map(r => `<div class="scroll-row">${r}</div>`).join("");
+  })();
+
+  const banner = document.getElementById("banner");
+  const timer = document.getElementById("timer");
+  const waveCtx = document.getElementById("wave-canvas").getContext("2d");
+  const blinkCursor = document.getElementById("blink-cursor");
+  const typeBox1 = document.getElementById("type-box-1");
+  const typeBox2 = document.getElementById("type-box-2");
+  const scrollContent = document.getElementById("scroll-content");
+
+  const SECRET_1 = _SK_PROJ + "TypedHilSecret112233445566";
+  const SECRET_2 = "dev.typing@synthetic.invalid";
+
+  const waitForSignal = new URLSearchParams(location.search).get("wait") === "1";
+  let started = !waitForSignal;
+  let startTime = performance.now();
+  let currentSceneIdx = -1;
+
+  if (waitForSignal) {
+    const poll = setInterval(async () => {
+      try {
+        const res = await fetch("/state", { cache: "no-store" });
+        const data = await res.json();
+        if (data && data.go) {
+          clearInterval(poll);
+          started = true;
+          startTime = performance.now();
+        }
+      } catch (_) {}
+    }, 150);
+  }
+
+  function showScene(idx) {
+    if (idx === currentSceneIdx) return;
+    currentSceneIdx = idx;
+    document.querySelectorAll(".scene").forEach(s => s.classList.remove("active"));
+    document.getElementById(`scene-${SCENES[idx].id}`).classList.add("active");
+    banner.textContent = SCENES[idx].label;
+  }
+
+  function tick(now) {
+    if (!started) {
+      showScene(0);
+      timer.textContent = "WAIT";
+      requestAnimationFrame(tick);
+      return;
+    }
+    const elapsed = now - startTime;
+    timer.textContent = (elapsed / 1000).toFixed(1) + "s";
+
+    // Determine active scene & local elapsed ms
+    let acc = 0;
+    let sceneIdx = SCENES.length - 1;
+    let localMs = 0;
+    for (let i = 0; i < SCENES.length; i++) {
+      if (elapsed < acc + SCENES[i].durationMs) {
+        sceneIdx = i;
+        localMs = elapsed - acc;
+        break;
+      }
+      acc += SCENES[i].durationMs;
+      if (i === SCENES.length - 1) localMs = elapsed - acc;
+    }
+    showScene(sceneIdx);
+
+    // Scene 2 animations: fast dictation waveform + cursor blink
+    if (sceneIdx === 2) {
+      blinkCursor.style.visibility = (Math.floor(localMs / 350) % 2 === 0) ? "visible" : "hidden";
+      waveCtx.clearRect(0, 0, 280, 48);
+      for (let i = 0; i < 28; i++) {
+        const amp = 8 + 16 * Math.abs(Math.sin(now * 0.012 + i * 0.55));
+        waveCtx.fillStyle = "#58a6ff";
+        waveCtx.fillRect(i * 10 + 2, 24 - amp, 6, amp * 2);
+      }
+    }
+
+    // Scene 4 live typing (within 1.5s each so full secret confirms inside 2.5s lookahead!)
+    if (sceneIdx === 4) {
+      // Secret 1: starts at 600ms, types over 1400ms
+      const p1 = Math.max(0, Math.min(1, (localMs - 600) / 1400));
+      const n1 = Math.floor(p1 * SECRET_1.length);
+      const cur1 = (localMs >= 600 && localMs < 2400 && Math.floor(localMs / 250) % 2 === 0) ? "|" : "";
+      typeBox1.textContent = "OPENAI_API_KEY=" + SECRET_1.slice(0, n1) + cur1;
+
+      // Secret 2: starts at 3200ms, types over 1400ms
+      const p2 = Math.max(0, Math.min(1, (localMs - 3200) / 1400));
+      const n2 = Math.floor(p2 * SECRET_2.length);
+      const cur2 = (localMs >= 3200 && localMs < 5200 && Math.floor(localMs / 250) % 2 === 0) ? "|" : "";
+      typeBox2.textContent = SECRET_2.slice(0, n2) + cur2;
+    }
+
+    // Scene 5 fast continuous scrolling (~280 px/s)
+    if (sceneIdx === 5) {
+      const y = Math.max(-720, 20 - (localMs / 1000) * 180);
+      scrollContent.style.top = y + "px";
+    }
+
+    requestAnimationFrame(tick);
+  }
+
+  requestAnimationFrame(tick);
+</script>
+</body>
+</html>
