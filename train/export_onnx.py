@@ -57,6 +57,7 @@ def _convert_onnx_fp16(fp32_path: Path, fp16_path: Path):
             "TopK",
         ],
     )
+    fp16_model.ir_version = min(fp16_model.ir_version, 10)
     onnx.save(fp16_model, str(fp16_path))
 
 
@@ -64,7 +65,7 @@ def export_checkpoint(
     ckpt_dir: Path,
     out_dir: Path,
     *,
-    opset: int = 17,
+    opset: int = 18,
     make_fp16: bool = True,
 ):
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -89,22 +90,28 @@ def export_checkpoint(
     dummy_boxes[0, 1:12] = torch.tensor([100, 200, 400, 220, 300, 20], dtype=torch.long)
 
     fp32_path = out_dir / "ettin_2d.onnx"
-    print(f"Exporting FP32 ONNX to {fp32_path}...")
+    print(f"Exporting FP32 ONNX (opset {opset}) to {fp32_path}...")
+    batch_dim = torch.export.Dim("batch", min=1, max=16)
+    seq_dim = torch.export.Dim("seq", min=8, max=4096)
     torch.onnx.export(
         model,
         (dummy_ids, dummy_mask, dummy_boxes),
         str(fp32_path),
         input_names=["input_ids", "attention_mask", "bboxes"],
         output_names=["logits"],
-        dynamic_axes={
-            "input_ids": {0: "batch", 1: "seq"},
-            "attention_mask": {0: "batch", 1: "seq"},
-            "bboxes": {0: "batch", 1: "seq"},
-            "logits": {0: "batch", 1: "seq"},
+        dynamic_shapes={
+            "input_ids": {0: batch_dim, 1: seq_dim},
+            "attention_mask": {0: batch_dim, 1: seq_dim},
+            "bboxes": {0: batch_dim, 1: seq_dim},
         },
         opset_version=opset,
-        do_constant_folding=True,
+        external_data=False,
     )
+    # Keep IR version <= 10 so older ONNX Runtime releases (e.g., 1.20.2) load cleanly.
+    exported_proto = onnx.load(str(fp32_path))
+    if exported_proto.ir_version > 10:
+        exported_proto.ir_version = 10
+        onnx.save(exported_proto, str(fp32_path))
     onnx.checker.check_model(str(fp32_path))
 
     # Verify numerical parity across multiple bucket lengths (256 & 512)
@@ -175,7 +182,7 @@ def main():
     parser = argparse.ArgumentParser(description="Export Ettin2D checkpoint to ONNX")
     parser.add_argument("--ckpt", type=Path, required=True, help="Trained checkpoint directory")
     parser.add_argument("--out", type=Path, required=True, help="Output directory for ONNX bundle")
-    parser.add_argument("--opset", type=int, default=17)
+    parser.add_argument("--opset", type=int, default=18)
     parser.add_argument("--no-fp16", action="store_true")
     args = parser.parse_args()
     export_checkpoint(args.ckpt, args.out, opset=args.opset, make_fp16=(not args.no_fp16))

@@ -35,6 +35,7 @@ train = [
     "transformers>=4.48",
     "tokenizers>=0.20",
     "onnx>=1.17",
+    "onnxscript>=0.2",
     "scikit-learn>=1.5",
     "tqdm>=4.66",
 ]
