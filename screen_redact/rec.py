@@ -490,7 +490,7 @@ class Recognizer:
             else:
                 desired = 48.0 * rect.w / max(1, rect.h)
                 size = next(
-                    (v for v in self.widths if v * 1.12 >= desired), self.widths[-1]
+                    (v for v in self.widths if v * 1.22 >= desired), self.widths[-1]
                 )
                 pending[size].setdefault(key, []).append((region, rect))
                 pending_crop.setdefault(key, crop)

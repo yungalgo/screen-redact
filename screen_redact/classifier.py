@@ -43,6 +43,9 @@ _MACCY_HEADER_RE = re.compile(
     r"^(?:maccy(?:\s*q)?|type\s+to\s+search\.{0,3})$", re.IGNORECASE
 )
 _SHORT_NUM_PAIR_RE = re.compile(r"^(?:\d{1,2}|[A-Za-z])\s+\d{1,2}$")
+_UI_COUNTER_ROW_RE = re.compile(
+    r"^(?:[|Il1!♡♥★☆•·]{1,4}\s+)?\d{1,4}(?:\.\d+)?[KkMm]?\s*[|♡♥•·/]\s*(?:[|Il1!♡♥★☆•·]{1,3}\s+)?\d{1,4}(?:\.\d+)?[KkMm]?$"
+)
 _DEV_PORT_RE = re.compile(r"^port\s+\d{2,5}$", re.IGNORECASE)
 _SHELL_PROMPT_RE = re.compile(
     r"^[a-z0-9._-]+@[a-z0-9_-]+(?:\s*[~/][^\s$]*)?$", re.IGNORECASE
@@ -53,6 +56,11 @@ _PUBLIC_CODE_URL_RE = re.compile(
 )
 _SAFE_INT_ENV_RE = re.compile(
     r"^(?!.*(?:PIN|CVV|CVC|OTP|CODE|PASS|AUTH|SECRET|TOKEN|KEY))[A-Z][A-Z0-9_]{2,}=\d{1,4}$"
+)
+_PASCAL_IDENT_RE = re.compile(r"^(?:[a-z]{2,})?(?:[A-Z][a-z]{1,}){3,}$")
+_SECRET_CONTEXT_RE = re.compile(
+    r"\b(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|auth|cred(?:ential)?s?|private[_-]?key)\b",
+    re.IGNORECASE,
 )
 _CODE_TYPE_KEYWORDS = frozenset(
     {
@@ -155,6 +163,14 @@ def _is_non_pii_ui_artifact(raw: str, full_line: str, line_conf: float = 1.0) ->
     # Safe non-secret integer config assignments (e.g., MAX_WORKERS=4, PORT=8080, CACHE_TTL=300)
     if _SAFE_INT_ENV_RE.fullmatch(full_line.strip()):
         return True
+    # Pure-alphabetic >=3-hump PascalCase/camelCase code identifiers (e.g. ScreenRedactGpuBoostOn,
+    # GetConsoleScreenBufferInfo) when not on a secret/password context line.
+    if (
+        clean.isalpha()
+        and _PASCAL_IDENT_RE.fullmatch(clean)
+        and not _SECRET_CONTEXT_RE.search(full_line)
+    ):
+        return True
     # Clock/timestamp readouts, Maccy hotkey hints, dev port numbers, and tiny status/menu badges
     if (
         _TIME_CLOCK_RE.search(clean)
@@ -162,6 +178,7 @@ def _is_non_pii_ui_artifact(raw: str, full_line: str, line_conf: float = 1.0) ->
         or _MACCY_HINT_RE.search(full_line)
         or _MACCY_HEADER_RE.fullmatch(clean)
         or _SHELL_PROMPT_RE.fullmatch(clean)
+        or _UI_COUNTER_ROW_RE.fullmatch(full_line.strip())
         or (_SHORT_NUM_PAIR_RE.fullmatch(clean) and len(full_line.strip()) <= 6)
         or _DEV_PORT_RE.fullmatch(clean)
     ):

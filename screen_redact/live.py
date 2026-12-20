@@ -30,11 +30,14 @@ FPS = 60
 
 
 class WinTimerResolution:
-    """Request 1ms Windows multimedia timer precision during live 60 FPS streaming."""
+    """Request 1ms Windows multimedia timer precision and Above Normal process priority."""
+
+    _ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
 
     def __init__(self, period_ms: int = 1) -> None:
         self._period_ms = period_ms
         self._active = False
+        self._prev_priority: int = 0
 
     def __enter__(self) -> Self:
         if sys.platform != "win32":
@@ -42,9 +45,24 @@ class WinTimerResolution:
         with suppress(OSError, AttributeError):
             if ctypes.windll.winmm.timeBeginPeriod(self._period_ms) == 0:
                 self._active = True
+        with suppress(OSError, AttributeError):
+            k32 = ctypes.windll.kernel32
+            proc = k32.GetCurrentProcess()
+            prev = int(k32.GetPriorityClass(proc))
+            if (
+                prev
+                and prev != self._ABOVE_NORMAL_PRIORITY_CLASS
+                and k32.SetPriorityClass(proc, self._ABOVE_NORMAL_PRIORITY_CLASS)
+            ):
+                self._prev_priority = prev
         return self
 
     def __exit__(self, *_) -> None:
+        if self._prev_priority:
+            with suppress(OSError, AttributeError):
+                k32 = ctypes.windll.kernel32
+                k32.SetPriorityClass(k32.GetCurrentProcess(), self._prev_priority)
+            self._prev_priority = 0
         if self._active:
             with suppress(OSError, AttributeError):
                 ctypes.windll.winmm.timeEndPeriod(self._period_ms)

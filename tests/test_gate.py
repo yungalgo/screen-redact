@@ -330,3 +330,69 @@ class BufferTests(unittest.TestCase):
             self.assertEqual(out2.status, "checked")
             self.assertEqual(out2.bgr, out0.bgr)
             self.assertTrue(out2.reused)
+
+    def test_publisher_accepts_held_safe_frame_and_covers_errors(self):
+        from time import perf_counter_ns
+
+        from screen_redact.gate import Output
+        from screen_redact.publish import HEIGHT, WIDTH, Publisher
+
+        pub = Publisher.__new__(Publisher)
+        pub._staging = np.zeros((HEIGHT, WIDTH, 4), np.uint8)
+        pub._entries = bytearray(64)
+        pub._repeat = 0
+        pub._serial = 0
+        pub._last = -1
+        pub._previous = None
+        events: list[str] = []
+        pub._write = lambda *, repeated=False: events.append("repeat" if repeated else "write")
+        pub._cover = lambda: (setattr(pub, "_previous", None), events.append("cover"))
+
+        frame = bytes(WIDTH * HEIGHT * 3)
+        now = perf_counter_ns()
+        cap = now - 60_000_000
+        due = now - 10_000_000
+        rel = now - 1_000_000
+
+        pub.send(Output(0, cap, due, rel, "checked", (), frame, 5_000_000, False))
+        # Fail-closed safe hold reuses the exact previous verified frame without blacking out!
+        pub.send(Output(1, cap + 1, due + 1, rel + 1, "held", (), frame, 0, True))
+        # Hard failures still fail closed to opaque black!
+        pub.send(Output(2, cap + 2, due + 2, rel + 2, "late", ((0, 0, WIDTH, HEIGHT),), frame, 0, False))
+        pub.send(Output(3, cap + 3, due + 3, rel + 3, "scan_error", ((0, 0, WIDTH, HEIGHT),), frame, 0, False))
+        self.assertEqual(events, ["write", "repeat", "cover", "cover"])
+
+    def test_submit_hold_never_moves_backwards_in_time_when_in_flight_finishes_on_time(self):
+        calls = [0]
+
+        def medium_second(_):
+            calls[0] += 1
+            if calls[0] == 2:
+                # Slower than 1 frame tick (16ms), but finishes WELL before 80ms deadline!
+                sleep(0.03)
+            return KEEP
+
+        third = bytes(range(150, 162))
+        with Gate(medium_second, width=2, height=2, delay_ms=80, fps=30, hold_last_safe_ms=400) as gate:
+            gate.submit(FIRST)
+            out0 = gate.take()
+            self.assertEqual(out0.bgr, FIRST)
+
+            # Submit SECOND (takes 30ms), then submit_hold() 10ms later while SECOND is still in flight!
+            gate.submit(SECOND)
+            sleep(0.01)
+            gate.submit_hold()
+            sleep(0.03)
+            gate.submit(third)
+
+            out1 = gate.take()
+            out2 = gate.take()
+            out3 = gate.take()
+            # Output MUST stay strictly monotonic: FIRST -> SECOND -> SECOND -> third (NEVER SECOND -> FIRST!)
+            self.assertEqual(out1.status, "checked")
+            self.assertEqual(out1.bgr, SECOND)
+            self.assertEqual(out2.status, "checked")
+            self.assertEqual(out2.bgr, SECOND)
+            self.assertTrue(out2.reused)
+            self.assertEqual(out3.status, "checked")
+            self.assertEqual(out3.bgr, third)

@@ -203,3 +203,61 @@ def test_propagate_ignores_short_tokens_and_punctuation():
     initial = [TextSpan(0, 5, 9, "ettin2d", 0.9)]
     propagated = propagate_flagged_spans(lines, initial)
     assert len(propagated) == 1
+
+
+def test_hover_lock_survives_cursor_and_tint_but_clears_on_delete_or_scroll():
+    import cv2
+    import numpy as np
+
+    from screen_redact.pipeline import _box_still_present, _extract_ink_mask
+
+    # Render synthetic white-background text crop (like Safari / Fish Audio)
+    orig = np.full((28, 260, 3), 255, dtype=np.uint8)
+    cv2.putText(orig, "secret_user@example.com", (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (25, 25, 25), 1, cv2.LINE_AA)
+    ink, cnt = _extract_ink_mask(orig)
+    assert cnt >= 40
+
+    # 1. Mouse pointer occludes the left 24x24px corner -> MUST keep locked!
+    hovered = orig.copy()
+    hovered[2:26, 6:30] = (0, 0, 0)
+    assert _box_still_present(hovered, orig, ink, cnt) is True
+
+    # 2. CSS :hover shifts background from 255 -> 225 AND cursor occludes corner -> MUST keep locked!
+    tinted = np.full((28, 260, 3), 225, dtype=np.uint8)
+    cv2.putText(tinted, "secret_user@example.com", (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (25, 25, 25), 1, cv2.LINE_AA)
+    tinted[2:26, 6:30] = (15, 15, 15)
+    assert _box_still_present(tinted, orig, ink, cnt) is True
+
+    # 3. Line cleared / popup closed (blank background) -> MUST drop immediately!
+    blank = np.full((28, 260, 3), 255, dtype=np.uint8)
+    assert _box_still_present(blank, orig, ink, cnt) is False
+
+    # 4. Different text scrolled into the same rectangle -> MUST drop immediately!
+    scrolled = np.full((28, 260, 3), 255, dtype=np.uint8)
+    cv2.putText(scrolled, "Welcome to documentation", (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (25, 25, 25), 1, cv2.LINE_AA)
+    assert _box_still_present(scrolled, orig, ink, cnt) is False
+
+    # 5. Dark-mode row :hover highlight (#14171c -> #262c36) + cursor occlusion -> MUST stay locked!
+    dark_orig = np.full((28, 320, 3), (28, 23, 20), dtype=np.uint8)
+    cv2.putText(dark_orig, "415-555-0194 | 742 Evergreen", (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (243, 237, 230), 1, cv2.LINE_AA)
+    d_ink, d_cnt = _extract_ink_mask(dark_orig)
+    dark_hover = np.full((28, 320, 3), (54, 44, 38), dtype=np.uint8)
+    cv2.putText(dark_hover, "415-555-0194 | 742 Evergreen", (8, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (243, 237, 230), 1, cv2.LINE_AA)
+    dark_hover[2:24, 180:204] = (240, 240, 240)
+    assert _box_still_present(dark_hover, dark_orig, d_ink, d_cnt) is True
+
+
+def test_ui_counter_row_filter_blocks_stats_keeps_secrets():
+    from screen_redact.classifier import _is_non_pii_ui_artifact
+
+    assert _is_non_pii_ui_artifact("683 | 2", "||| 683 | 2", 0.92) is True
+    assert _is_non_pii_ui_artifact("1.6K | 11", "1.6K | 11", 0.95) is True
+    assert _is_non_pii_ui_artifact("457 | 4", "11 457 | 4", 0.90) is True
+    # Never filter phone numbers, PINs, or secrets
+    assert _is_non_pii_ui_artifact("555-0199", "Phone: 555-0199", 0.95) is False
+    assert _is_non_pii_ui_artifact("4821", "PIN: 4821", 0.95) is False
+
+    # Pure-alphabetic >=3-hump PascalCase code identifiers stay visible unless on a secret line
+    assert _is_non_pii_ui_artifact("ScreenRedactGpuBoostOn", "Task ScreenRedactGpuBoostOn ready", 0.96) is True
+    assert _is_non_pii_ui_artifact("GetConsoleScreenBufferInfo", "call GetConsoleScreenBufferInfo()", 0.96) is True
+    assert _is_non_pii_ui_artifact("CorrectHorseBatteryStaple", "password=CorrectHorseBatteryStaple", 0.96) is False

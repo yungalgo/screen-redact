@@ -486,13 +486,12 @@ class Detector:
         self.last_dirty_tiles = len(dirty)
         self.last_dirty_rects = [Region(*_TILES_1440P[idx]) for idx in dirty]
 
-        # With TensorRT FP16, native 1:1 4-tile batching takes only 2.8ms (<=5.6ms for 8 tiles!),
-        # so keep 100% native 1:1 2560x1440 tiles up to 8 dirty tiles (including typing, Maccy,
-        # and Finder Quick Look!). On full-screen switches / video (>= 9 dirty tiles, or >= 7 during
-        # sustained motion), reuse the already-computed 1280x720 half-res buffer directly (5.5ms
-        # total, zero extra resize, exact 2.0x pixel scaling!).
+        # With TensorRT FP16, native 1:1 1-4 tile batching runs in a single 1.3-3.3ms pass.
+        # At >= 5 dirty tiles (where tiled mode would require 2 sequential batches + 2x contours),
+        # a single 1920x1088 TRT pass is strictly faster (5.5ms GPU) and keeps tiny 10px text sharp;
+        # during sustained full-screen motion, reuse the pre-computed 1280x720 half-res buffer (2.5ms).
         if self._trt is not None:
-            full_thresh = 7 if self._full_motion_streak >= 4 else 9
+            full_thresh = 5
         else:
             full_thresh = 5
         if len(dirty) >= full_thresh:
@@ -585,13 +584,18 @@ class Detector:
         if not self._has_prev_half:
             self._prev_half[:] = self._cur_half
             self._has_prev_half = True
-        # Progressively upgrade settled low-res tiles to native 1:1 2560x1440 in calm frames
-        # (freeing zero-leak sharpness on tiny 10px fonts within <= 2.8ms GPU per 4-tile batch).
+        # Progressively upgrade settled low-res tiles to native 1:1 2560x1440 only on calm frames
+        # (<= 1 dirty tile, max 2 extra tiles/frame) so active 2-4 tile typing/hovering stays fast.
         run_indices = list(dirty)
-        if self._trt is not None and self._full_motion_streak == 0 and self._lowres_tiles and len(run_indices) < 4:
+        if (
+            self._trt is not None
+            and self._full_motion_streak == 0
+            and self._lowres_tiles
+            and len(run_indices) <= 1
+        ):
             dirty_set = set(run_indices)
             extra = [idx for idx in sorted(self._lowres_tiles) if idx not in dirty_set]
-            budget = 4 - len(run_indices)
+            budget = min(2, 3 - len(run_indices))
             if extra and budget > 0:
                 run_indices.extend(extra[:budget])
                 self.last_dirty_rects = [Region(*_TILES_1440P[idx]) for idx in run_indices]

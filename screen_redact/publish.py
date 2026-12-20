@@ -181,7 +181,7 @@ class Publisher:
             self.black()
             raise ValueError("Unordered output")
         self._last = output.sequence
-        if output.status != "checked":
+        if output.status not in ("checked", "held"):
             self._cover()
             return
         now = time.perf_counter_ns()

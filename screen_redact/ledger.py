@@ -71,6 +71,9 @@ class FrameAnalysis:
     spans: tuple[TextSpan, ...]
     dirty_tiles: int
     stats: dict[str, float | int]
+    hover_locked_boxes: tuple[Box, ...] = ()
+    crop_hints: tuple[tuple[Box, object], ...] = ()
+    hover_epoch: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,7 +418,7 @@ def resolve_analysis_to_boxes(
     analysis: FrameAnalysis,
     spans_to_masks_fn,
 ) -> tuple[Masks, list[TextSpan]]:
-    """Helper combining SessionLedger.resolve + bidirectional bridging + static stabilization."""
+    """Helper combining SessionLedger.resolve + bidirectional bridging + hover lock + stabilization."""
     resolved_spans = ledger.resolve(analysis)
     masks = spans_to_masks_fn(
         analysis.ordered,
@@ -423,7 +426,26 @@ def resolve_analysis_to_boxes(
         analysis.width,
         analysis.height,
     )
-    bridged = ledger.bridged_boxes(analysis, masks.boxes)
+    boxes = masks.boxes
+    if analysis.hover_locked_boxes:
+        extra_hover: list[Box] = []
+        for hb in analysis.hover_locked_boxes:
+            hx, hy, hw, hh = hb
+            hr = hx + hw
+            # Keep full hover-locked box unless >= 80% of its width is already covered on this row.
+            covered_w = 0
+            for cb in boxes:
+                cx, cy, cw, ch = cb
+                iy = min(hy + hh, cy + ch) - max(hy, cy)
+                if iy >= 0.4 * min(hh, ch):
+                    ix = min(hr, cx + cw) - max(hx, cx)
+                    if ix > 0:
+                        covered_w += ix
+            if covered_w < 0.80 * hw:
+                extra_hover.append(hb)
+        if extra_hover:
+            boxes = merge_nearby_boxes([*boxes, *extra_hover])
+    bridged = ledger.bridged_boxes(analysis, boxes)
     stabilized = ledger.stabilize_boxes(analysis, bridged)
     if stabilized != masks.boxes:
         masks = Masks(stabilized)

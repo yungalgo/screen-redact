@@ -11,6 +11,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Sequence
 from pathlib import Path
+from threading import Lock
 
 import cv2
 import numpy as np
@@ -122,6 +123,54 @@ def _clamp_box_against_neighbors(
     return (x, y0, w, y1 - y0)
 
 
+def _extract_ink_mask(crop_bgr: np.ndarray) -> tuple[np.ndarray, int]:
+    """Extract foreground glyph stroke mask relative to the crop's top/bottom border background."""
+    if crop_bgr.size == 0 or crop_bgr.ndim != 3 or crop_bgr.shape[0] < 2 or crop_bgr.shape[1] < 2:
+        return np.zeros((0, 0), dtype=np.bool_), 0
+    border = np.concatenate((crop_bgr[0], crop_bgr[-1]), axis=0)
+    bg = np.median(border, axis=0).astype(np.int16)
+    dist = np.abs(crop_bgr.astype(np.int16) - bg).max(axis=2)
+    ink = dist > 26
+    return ink, int(ink.sum())
+
+
+def _box_still_present(
+    cur_crop: np.ndarray,
+    prev_crop: np.ndarray,
+    prev_ink: np.ndarray,
+    prev_ink_count: int,
+    *,
+    noise_tol: int = 12,
+) -> bool:
+    """Return True if the exact redacted text is still drawn inside this box (e.g., mouse hover).
+
+    Uses per-column ink preservation so a localized mouse cursor or CSS :hover background tint
+    keeps the mask locked solidly (>80% untouched columns), while scrolling, replacing text, or
+    closing a window drops below 25% immediately on Frame 1 with zero ghost trail.
+    """
+    if cur_crop.shape != prev_crop.shape or prev_ink_count < 16:
+        return False
+    ink_cols = prev_ink.any(axis=0)
+    n_ink_cols = int(ink_cols.sum())
+    if n_ink_cols < 8:
+        return False
+    diff = cv2.absdiff(cur_crop, prev_crop).max(axis=2)
+    tol = max(18, noise_tol + 6)
+    unchanged_ink = float((diff[prev_ink] <= tol).mean())
+    col_rgb = float((((diff <= tol).mean(axis=0) >= 0.85) & ink_cols).sum()) / n_ink_cols
+    if unchanged_ink >= 0.55 and col_rgb >= 0.55:
+        return True
+    cur_ink, cur_ink_count = _extract_ink_mask(cur_crop)
+    if cur_ink_count < 10:
+        return False
+    both = int((prev_ink & cur_ink).sum())
+    union = int((prev_ink | cur_ink).sum())
+    iou = both / max(1, union)
+    col_iou = (prev_ink & cur_ink).sum(axis=0) / np.maximum(1, (prev_ink | cur_ink).sum(axis=0))
+    col_tint = float(((col_iou >= 0.70) & ink_cols).sum()) / n_ink_cols
+    return col_tint >= 0.55 and iou >= 0.50
+
+
 def spans_to_masks(
     lines: Sequence[OcrLine],
     spans: Sequence[TextSpan],
@@ -206,6 +255,9 @@ class ScreenRedactor:
         self._frame_seq = 0
         self._hold_frames = max(0, int(hold_frames))
         self._held: dict[Box, int] = {}
+        self._hover_lock = Lock()
+        self._hover_refs: dict[Box, tuple[np.ndarray, np.ndarray, int]] = {}
+        self._hover_epoch = 0
         self._last_text_sig: tuple[tuple[int, int, int, int, str], ...] | None = None
         self._last_cls_spans: list[TextSpan] = []
         self.last_stats: dict[str, float | int] = {}
@@ -224,6 +276,9 @@ class ScreenRedactor:
         self.ledger.reset()
         self._frame_seq = 0
         self._held.clear()
+        with self._hover_lock:
+            self._hover_refs.clear()
+            self._hover_epoch += 1
         self._last_text_sig = None
         self._last_cls_spans = []
         self.last_stats = {}
@@ -415,16 +470,76 @@ class ScreenRedactor:
             raise ValueError("No readable text on a nonuniform image")
 
         self._frame_seq += 1
-        analysis = FrameAnalysis(
-            frame_seq=self._frame_seq,
-            width=width,
-            height=height,
-            ordered=tuple(ordered),
-            spans=tuple(spans),
-            dirty_tiles=self.detector.last_dirty_tiles,
-            stats=dict(self.last_stats),
-        )
-        self.ledger.record(analysis)
+        dirty_tiles = self.detector.last_dirty_tiles
+        hover_locked: list[Box] = []
+        with self._hover_lock:
+            if self._hover_refs:
+                surviving: dict[Box, tuple[np.ndarray, np.ndarray, int]] = {}
+                for pb, ref in self._hover_refs.items():
+                    px, py, pw, ph = pb
+                    if 0 <= px < px + pw <= width and 0 <= py < py + ph <= height:
+                        cur_crop = frame[py : py + ph, px : px + pw]
+                        if _box_still_present(
+                            cur_crop,
+                            ref[0],
+                            ref[1],
+                            ref[2],
+                            noise_tol=self.detector.noise_tol,
+                        ):
+                            surviving[pb] = ref
+                            hover_locked.append(pb)
+                self._hover_refs = surviving
+            cur_epoch = self._hover_epoch
+
+        # Capture tiny RAM-only crop hints for candidate masked boxes so `resolve_frame`
+        # can arm pixel-verified hover locks for newly confirmed boxes (zero extra frame memory).
+        crop_hints: list[tuple[Box, np.ndarray]] = []
+        if spans or self.ledger.confirmed_count > 0:
+            probe = FrameAnalysis(
+                frame_seq=self._frame_seq,
+                width=width,
+                height=height,
+                ordered=tuple(ordered),
+                spans=tuple(spans),
+                dirty_tiles=dirty_tiles,
+                stats=dict(self.last_stats),
+            )
+            self.ledger.record(probe)
+            preview_spans = self.ledger.resolve(probe)
+            cand_boxes = spans_to_masks(ordered, preview_spans, width, height).boxes
+            with self._hover_lock:
+                existing_refs = set(self._hover_refs)
+            for cb in cand_boxes[:48]:
+                if cb in existing_refs:
+                    continue
+                cx, cy, cw, ch = cb
+                if 0 <= cx < cx + cw <= width and 0 <= cy < cy + ch <= height:
+                    crop_hints.append((cb, frame[cy : cy + ch, cx : cx + cw].copy()))
+            analysis = FrameAnalysis(
+                frame_seq=self._frame_seq,
+                width=width,
+                height=height,
+                ordered=probe.ordered,
+                spans=probe.spans,
+                dirty_tiles=dirty_tiles,
+                stats=probe.stats,
+                hover_locked_boxes=tuple(hover_locked),
+                crop_hints=tuple(crop_hints),
+                hover_epoch=cur_epoch,
+            )
+        else:
+            analysis = FrameAnalysis(
+                frame_seq=self._frame_seq,
+                width=width,
+                height=height,
+                ordered=tuple(ordered),
+                spans=(),
+                dirty_tiles=dirty_tiles,
+                stats=dict(self.last_stats),
+                hover_locked_boxes=tuple(hover_locked),
+                hover_epoch=cur_epoch,
+            )
+            self.ledger.record(analysis)
         return analysis
 
     def resolve_frame(self, analysis: FrameAnalysis) -> Masks:
@@ -432,6 +547,31 @@ class ScreenRedactor:
         masks, resolved_spans = resolve_analysis_to_boxes(
             self.ledger, analysis, spans_to_masks
         )
+        if analysis.crop_hints and masks.boxes:
+            hint_map = dict(analysis.crop_hints)
+            with self._hover_lock:
+                if analysis.hover_epoch == self._hover_epoch:
+                    for b in masks.boxes:
+                        if b in self._hover_refs or len(self._hover_refs) >= 64:
+                            continue
+                        crop = hint_map.get(b)
+                        if crop is None:
+                            # Match close stabilized box within <= 4px if stabilized shifted slightly
+                            bx, by, bw, bh = b
+                            for hb, hc in analysis.crop_hints:
+                                if (
+                                    abs(hb[0] - bx) <= 4
+                                    and abs(hb[1] - by) <= 4
+                                    and abs(hb[2] - bw) <= 8
+                                    and abs(hb[3] - bh) <= 4
+                                ):
+                                    crop = hc
+                                    b = hb
+                                    break
+                        if crop is not None and b not in self._hover_refs:
+                            ink, ink_cnt = _extract_ink_mask(crop)
+                            if ink_cnt >= 16:
+                                self._hover_refs[b] = (crop, ink, ink_cnt)
         stats = {**analysis.stats, "ledger": self.ledger.confirmed_count}
         self._debug_history[masks.boxes] = (list(analysis.ordered), resolved_spans, stats)
         while len(self._debug_history) > 64:

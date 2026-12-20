@@ -32,10 +32,14 @@ class Output:
     reused: bool
 
 
+_HOLD_SLOT = object()
+
+
 @dataclass(slots=True, eq=False)
 class _Job:
     original: bytes = field(repr=False)
     expires: int
+    job_id: int = 0
     result: bytes | None = field(default=None, repr=False)
     analysis: object | None = field(default=None, repr=False)
     boxes: tuple[Box, ...] = ()
@@ -147,6 +151,8 @@ class Gate:
         self._last_safe_pixels: bytes | None = None
         self._last_safe_boxes: tuple[Box, ...] = ()
         self._last_safe_ns: int = 0
+        self._next_job_id: int = 0
+        self._last_emitted_job_id: int = -1
         self._time = -1
         self._cv = Condition()
         self.capacity = (fps * delay_ms + 999) // 1000 + 5
@@ -224,7 +230,8 @@ class Gate:
                     self._last.original = b""
                     self._last.analysis = None
                     self._last.result = None
-                job = _Job(pixels, due, refs=1)
+                self._next_job_id += 1
+                job = _Job(pixels, due, job_id=self._next_job_id, refs=1)
                 self._last = job
                 self._work.append(job)
             self._slots.append((self.accepted, stamp, due, job, same))
@@ -233,11 +240,12 @@ class Gate:
             self._cv.notify_all()
 
     def submit_hold(self, captured_ns: int | None = None):
-        """Hold the most recent ALREADY-VERIFIED job for 1 tick during analyzer backpressure.
+        """Queue a monotonic hold slot for 1 tick during analyzer backpressure.
 
-        Unlike re-submitting an unfinished in-flight frame (which extends a slow job and causes
-        cascading late flashes), reusing `_last_ready` guarantees this tick resolves immediately
-        with already-approved pixels while the in-flight frame finishes cleanly.
+        Resolved lazily at release time (`take()`): if a newer in-flight frame finishes before
+        this slot's deadline, that newer verified frame is emitted immediately; otherwise the
+        most recently emitted verified frame is held so output NEVER moves backwards in time and
+        NEVER cascades late blackouts.
         """
         now = perf_counter_ns()
         stamp = now if captured_ns is None else captured_ns
@@ -255,19 +263,7 @@ class Gate:
                 raise BufferError("Output stalled. Stop capture.")
             self._time = stamp
             due = stamp + self._delay
-            job = self._last_ready
-            if job is not None and not job.failure and (job.result is not None or job.original):
-                job.refs += 1
-                same = True
-            elif self._last is not None and not self._last.failure:
-                job = self._last
-                job.expires = due
-                job.refs += 1
-                same = True
-            else:
-                job = None
-                same = False
-            self._slots.append((self.accepted, stamp, due, job, same))
+            self._slots.append((self.accepted, stamp, due, _HOLD_SLOT, self._next_job_id))
             self.accepted += 1
             self.peak_slots = max(self.peak_slots, len(self._slots))
             self._cv.notify_all()
@@ -374,6 +370,33 @@ class Gate:
             self._last_ready = None
             self._cv.notify_all()
 
+    def _materialize_job(self, job: _Job) -> tuple[str, bytes, tuple[Box, ...], int]:
+        """Resolve and paint a completed job (caller holds `self._cv`)."""
+        if self._resolve is not None:
+            if job.analysis is None or not job.original:
+                return "scan_error", self._black, self._cover, 0
+            try:
+                resolved_verdict = self._resolve(job.analysis)
+                if job.result is not None and job.boxes == resolved_verdict.boxes:
+                    return "checked", job.result, job.boxes, job.cost
+                pixels = paint(
+                    job.original,
+                    self._shape,
+                    resolved_verdict,
+                    fill=self._mask_fill,
+                    border=self._mask_border,
+                )
+                job.result = pixels
+                job.boxes = resolved_verdict.boxes
+                return "checked", pixels, job.boxes, job.cost
+            except Exception as exc:  # noqa: BLE001 — fail closed to black
+                self.last_error_type = type(exc).__name__
+                job.failure = "scan_error"
+                return "scan_error", self._black, self._cover, 0
+        if job.result is None:
+            return "scan_error", self._black, self._cover, 0
+        return "checked", job.result, job.boxes, job.cost
+
     def take(self) -> Output:
         """Wait through the deadline even on an early clear, error or missing image."""
         with self._cv:
@@ -393,7 +416,49 @@ class Gate:
             pixels = self._black
             boxes = self._cover
             cost = 0
-            if job is not None:
+            emitted_job_id: int | None = None
+            fresh_verified = False
+
+            if job is _HOLD_SLOT:
+                cap_job_id = int(reused)
+                reused = True
+                ready_job = self._last_ready
+                if (
+                    ready_job is not None
+                    and not ready_job.failure
+                    and ready_job.ready
+                    and ready_job.ready <= due
+                    and self._last_emitted_job_id < ready_job.job_id <= cap_job_id
+                ):
+                    status, pixels, boxes, cost = self._materialize_job(ready_job)
+                    if status == "checked":
+                        emitted_job_id = ready_job.job_id
+                        fresh_verified = True
+                elif self._last_safe_pixels is not None:
+                    now_hold = perf_counter_ns()
+                    if (
+                        self._hold_last_safe_ns == 0
+                        or (now_hold - self._last_safe_ns) <= self._hold_last_safe_ns
+                    ):
+                        status = "checked"
+                        pixels = self._last_safe_pixels
+                        boxes = self._last_safe_boxes
+                    else:
+                        status = "late"
+                elif (
+                    ready_job is not None
+                    and not ready_job.failure
+                    and ready_job.ready
+                    and ready_job.ready <= due
+                    and ready_job.job_id <= cap_job_id
+                ):
+                    status, pixels, boxes, cost = self._materialize_job(ready_job)
+                    if status == "checked":
+                        emitted_job_id = ready_job.job_id
+                        fresh_verified = True
+                else:
+                    status = "late"
+            elif job is not None:
                 job.refs -= 1
                 if self._work and self._work[0] is job and job.expires == due:
                     self._work.popleft()
@@ -405,42 +470,20 @@ class Gate:
                     status = "late"
                 elif job.failure:
                     status = "scan_error"
-                elif self._resolve is not None:
-                    if job.analysis is None or not job.original:
-                        status = "scan_error"
-                    else:
-                        try:
-                            resolved_verdict = self._resolve(job.analysis)
-                            if (
-                                job.result is not None
-                                and job.boxes == resolved_verdict.boxes
-                            ):
-                                pixels = job.result
-                                boxes = job.boxes
-                            else:
-                                pixels = paint(
-                                    job.original,
-                                    self._shape,
-                                    resolved_verdict,
-                                    fill=self._mask_fill,
-                                    border=self._mask_border,
-                                )
-                                boxes = resolved_verdict.boxes
-                                job.result = pixels
-                                job.boxes = boxes
-                            status = "checked"
-                            cost = job.cost
-                        except Exception as exc:  # noqa: BLE001 — fail closed to black
-                            self.last_error_type = type(exc).__name__
-                            job.failure = "scan_error"
-                            status = "scan_error"
-                elif job.result is None:
-                    status = "scan_error"
                 else:
-                    pixels = job.result
-                    boxes = job.boxes
-                    status = "checked"
-                    cost = job.cost
+                    status, pixels, boxes, cost = self._materialize_job(job)
+                    if status == "checked":
+                        if (
+                            job.job_id < self._last_emitted_job_id
+                            and self._last_safe_pixels is not None
+                        ):
+                            # Never move backwards in time if an older job lands after a newer one.
+                            pixels = self._last_safe_pixels
+                            boxes = self._last_safe_boxes
+                            reused = True
+                        else:
+                            emitted_job_id = job.job_id
+                            fresh_verified = True
                 if (
                     job.refs <= 0
                     and job is not self._last
@@ -453,7 +496,10 @@ class Gate:
             if status == "checked":
                 self._last_safe_pixels = pixels
                 self._last_safe_boxes = boxes
-                self._last_safe_ns = released
+                if fresh_verified:
+                    self._last_safe_ns = released
+                if emitted_job_id is not None and emitted_job_id > self._last_emitted_job_id:
+                    self._last_emitted_job_id = emitted_job_id
             elif (
                 status in ("late", "overload")
                 and self._hold_last_safe_ns > 0
@@ -471,6 +517,7 @@ class Gate:
                 self._last_safe_pixels = None
                 self._last_safe_boxes = ()
                 self._last_safe_ns = 0
+                self._last_emitted_job_id = -1
             return Output(
                 seq, stamp, due, released, status, boxes, pixels, cost, reused
             )
@@ -497,6 +544,7 @@ class Gate:
             self._last_ready = None
             self._last_safe_pixels = None
             self._last_safe_boxes = ()
+            self._last_emitted_job_id = -1
             self._slots.clear()
             self._work.clear()
             self._cv.notify_all()
