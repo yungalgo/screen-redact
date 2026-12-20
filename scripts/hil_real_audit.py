@@ -191,6 +191,7 @@ def main():
             resolve=scanner.resolve_frame,
             mask_fill=(34, 30, 26),
             mask_border=(80, 72, 64),
+            hold_last_safe_ms=500,
         ) as gate,
     ):
         cap = cv2.VideoCapture(device_idx, cv2.CAP_DSHOW)
@@ -259,7 +260,7 @@ def main():
                         capture_stats["held_repeat"] += 1
                         per_sec_cap[csec][2] += 1
                         static_streak = 0
-                        gate.submit(prev_bytes)
+                        gate.submit_hold()
                     else:
                         prev_bytes = frame.tobytes()
                         prev_frame = np.frombuffer(prev_bytes, np.uint8).reshape(
@@ -503,7 +504,8 @@ def main():
         "peak_distinct_fps": peak_distinct_fps,
         "frames_total": sum(statuses.values()),
         "statuses": dict(statuses),
-        "blackouts": statuses["late"] + statuses["overload"] + statuses["scan_error"],
+        "blackouts": statuses["late"] + statuses["overload"] + statuses["scan_error"] + statuses["missing"],
+        "safe_holds": statuses["held"],
         "last_error_type": gate.last_error_type,
         "late_by_sec": dict(sorted(late_by_sec.items())),
         "late_details": late_details,

@@ -149,6 +149,7 @@ def stream_dshow(
             resolve=scanner.resolve_frame,
             mask_fill=mask_fill,
             mask_border=mask_border,
+            hold_last_safe_ms=500,
         ) as gate,
     ):
         cap = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
@@ -215,11 +216,11 @@ def stream_dshow(
                             fast_motion_streak = 0
                         gate.submit(prev_bytes)
                     elif prev_bytes is not None and gate.pending_work >= cur_max_pending:
-                        # Worker already has a distinct frame queued; hold last verified frame
-                        # for 1 tick instead of flooding the queue past the hard deadline.
+                        # Worker already has a distinct frame queued; hold the last ALREADY-VERIFIED
+                        # frame for 1 tick instead of piling onto the unfinished in-flight job.
                         capture_stats["held_repeat"] += 1
                         static_streak = 0
-                        gate.submit(prev_bytes)
+                        gate.submit_hold()
                     else:
                         prev_bytes = frame.tobytes()
                         prev_frame = np.frombuffer(prev_bytes, np.uint8).reshape(
@@ -242,7 +243,7 @@ def stream_dshow(
             start = time.monotonic()
             window_costs_ms: list[float] = []
             for packet in gate:
-                if debug_overlay and packet.status == "checked":
+                if debug_overlay and packet.status in ("checked", "held"):
                     arr = np.frombuffer(packet.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
                     dbg_lines, dbg_spans, dbg_stats = scanner.debug_snapshot(packet.boxes)
                     annotated = render_debug_overlay(
@@ -253,7 +254,7 @@ def stream_dshow(
                         stats=dbg_stats,
                         total_ms=packet.analysis_ns / 1_000_000.0 if packet.analysis_ns else 0.0,
                         late_count=counts["late"] + counts["overload"],
-                        held_repeats=capture_stats["held_repeat"],
+                        held_repeats=capture_stats["held_repeat"] + counts["held"],
                     )
                     packet = Output(
                         packet.sequence,
@@ -270,7 +271,7 @@ def stream_dshow(
                 counts[packet.status] += 1
                 if packet.status == "checked" and not packet.reused and packet.analysis_ns > 0:
                     window_costs_ms.append(packet.analysis_ns / 1_000_000.0)
-                if packet.status != "checked" and counts[packet.status] in (1, 5, 25):
+                if packet.status not in ("checked", "held") and counts[packet.status] in (1, 5, 25):
                     diag = {
                         "status": packet.status,
                         "count": counts[packet.status],

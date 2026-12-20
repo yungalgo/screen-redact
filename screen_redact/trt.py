@@ -6,6 +6,7 @@ import ctypes
 import os
 import subprocess
 import sys
+import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Self
@@ -18,15 +19,31 @@ _TRT_OK: bool | None = None
 class GpuClockLock:
     """Best-effort NVIDIA boost-clock lock during streaming & TensorRT engine compilation.
 
-    Prevents Windows NVIDIA PowerMizer from dropping clocks ~8x (e.g. 1950->210 MHz) during static
-    screen dedup or cold TensorRT tactic profiling (which otherwise causes 3x slower FP32 fallback
-    tactics during engine build and 350ms wake-up stalls during live streaming). Always restores
+    Prevents Windows NVIDIA PowerMizer from dropping clocks ~8-9x (e.g. 1950->210 MHz) during
+    static screen dedup or low-duty-cycle typing (which otherwise causes 100-350ms P8 stalls).
+    Tries direct `nvidia-smi -lgc/-lmc` first; if running non-elevated on Windows, falls back
+    to the optional zero-UAC scheduled tasks (`ScreenRedactGpuBoostOn`/`Off`). Always restores
     default clocks on exit.
     """
 
     def __init__(self) -> None:
         self._locked_gr = False
         self._locked_mem = False
+        self._used_task = False
+
+    @staticmethod
+    def _current_gr_clock() -> int:
+        q = subprocess.run(
+            ["nvidia-smi", "--query-gpu=clocks.gr", "--format=csv,noheader,nounits"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if q.returncode != 0 or not q.stdout.strip():
+            return 0
+        return int(q.stdout.splitlines()[0].strip())
 
     def __enter__(self) -> Self:
         if sys.platform != "win32":
@@ -68,9 +85,46 @@ class GpuClockLock:
                 check=False,
             )
             self._locked_mem = r_mem.returncode == 0
+
+            if not self._locked_gr:
+                # Non-admin fallback: invoke optional zero-UAC boost scheduled task if installed.
+                r_task = subprocess.run(
+                    ["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOn"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
+                if r_task.returncode == 0:
+                    deadline = time.monotonic() + 0.8
+                    while time.monotonic() < deadline:
+                        if self._current_gr_clock() >= min(1000, min_gr):
+                            self._used_task = True
+                            break
+                        time.sleep(0.05)
+                    if not self._used_task:
+                        # Task launched cleanly; still schedule reset on exit.
+                        self._used_task = True
+
+            if not (self._locked_gr or self._used_task):
+                print(
+                    "Warning: GPU boost clock lock unavailable without Admin permissions; "
+                    "NVIDIA PowerMizer P8 throttling may increase frame latency.",
+                    file=sys.stderr,
+                    flush=True,
+                )
         return self
 
     def __exit__(self, *_) -> None:
+        if self._used_task:
+            with suppress(OSError, subprocess.SubprocessError):
+                subprocess.run(
+                    ["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOff"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=3,
+                    check=False,
+                )
         if self._locked_gr:
             subprocess.run(
                 ["nvidia-smi", "-rgc"],

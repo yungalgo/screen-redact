@@ -291,19 +291,31 @@ class ScreenRedactor:
         if secret_ink.any():
             raise RuntimeError("Warm-up failed synthetic secret redaction check")
 
-        # Also exercise the full 2560x1440 path (1600x928 det + multi-bucket rec + classifier +
+        # Also exercise the full 2560x1440 path (1920x1088 det + multi-bucket rec + classifier +
         # ledger) so OS/GPU allocators are hot before Frame 0 arrives under tight <50ms buffers.
         full_warm = np.full((1440, 2560, 3), 24, np.uint8)
-        cv2.putText(
-            full_warm,
-            "WARMUP_CHECK user@example.invalid PORT=8080",
-            (80, 120),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            1.0,
-            (235, 235, 235),
-            2,
-            cv2.LINE_AA,
-        )
+        for row_i in range(6):
+            y_pos = 120 + row_i * 60
+            cv2.putText(
+                full_warm,
+                f"WARMUP_LEFT_{row_i} PORT=8080 user{row_i}@example.invalid",
+                (80, y_pos),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.75,
+                (235, 235, 235),
+                2,
+                cv2.LINE_AA,
+            )
+            cv2.putText(
+                full_warm,
+                f"WARMUP_RIGHT_{row_i} APP_ENV=staging host=127.0.0.1",
+                (1400, y_pos),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.75,
+                (235, 235, 235),
+                2,
+                cv2.LINE_AA,
+            )
         self.resolve_frame(self.analyze_frame(full_warm))
         self.reset()
 

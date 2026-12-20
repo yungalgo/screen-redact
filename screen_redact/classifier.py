@@ -44,6 +44,9 @@ _MACCY_HEADER_RE = re.compile(
 )
 _SHORT_NUM_PAIR_RE = re.compile(r"^(?:\d{1,2}|[A-Za-z])\s+\d{1,2}$")
 _DEV_PORT_RE = re.compile(r"^port\s+\d{2,5}$", re.IGNORECASE)
+_SHELL_PROMPT_RE = re.compile(
+    r"^[a-z0-9._-]+@[a-z0-9_-]+(?:\s*[~/][^\s$]*)?$", re.IGNORECASE
+)
 _PUBLIC_CODE_URL_RE = re.compile(
     r"^(?:https?://)?(?:github\.com|gitlab\.com|huggingface\.co|pypi\.org|npmjs\.com)/[^\s@]+$",
     re.IGNORECASE,
@@ -107,6 +110,7 @@ def _is_menu_bar_status_noise(ln: OcrLine) -> bool:
     if (
         _METRIC_LITERAL_RE.fullmatch(txt)
         or _PERCENT_CLUSTER_RE.fullmatch(txt)
+        or txt.count("%") >= 2
         or _TIME_CLOCK_RE.search(txt)
         or _MENU_DATE_RE.search(txt)
         or _SHORT_NUM_PAIR_RE.fullmatch(txt)
@@ -157,6 +161,7 @@ def _is_non_pii_ui_artifact(raw: str, full_line: str, line_conf: float = 1.0) ->
         or _MONTH_DATE_RE.fullmatch(clean)
         or _MACCY_HINT_RE.search(full_line)
         or _MACCY_HEADER_RE.fullmatch(clean)
+        or _SHELL_PROMPT_RE.fullmatch(clean)
         or (_SHORT_NUM_PAIR_RE.fullmatch(clean) and len(full_line.strip()) <= 6)
         or _DEV_PORT_RE.fullmatch(clean)
     ):

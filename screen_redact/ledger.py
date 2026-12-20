@@ -122,7 +122,7 @@ class SessionLedger:
             return len(self._confirmed_strings)
 
     def _is_authoritative(self, sp: TextSpan) -> bool:
-        if sp.source.startswith(("floor:", "blocklist", "ledger", "propagated", "retro_")):
+        if sp.source.startswith(("floor:", "blocklist", "ledger", "retro_")):
             return True
         return sp.score >= self.thr_lock
 
@@ -141,9 +141,12 @@ class SessionLedger:
         folded = ocr_fold(clean)
         words = clean.split()
         # Promote secrets, credentials, and multi-word street/city/ZIP addresses (<= 8 words)
-        # into global session-wide propagation while blocking long English prose sentences.
+        # into global session-wide propagation while blocking long English prose sentences
+        # and single plain lowercase dictionary words (e.g. "across", "cleanly").
+        is_plain_lower_word = len(words) == 1 and clean.isalpha() and clean.islower()
         if (
             allow_global_ledger
+            and not is_plain_lower_word
             and len(clean) >= self.min_ledger_chars
             and sum(ch.isalnum() for ch in clean) >= 4
             and len(words) <= 8

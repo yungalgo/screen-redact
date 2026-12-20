@@ -35,8 +35,10 @@ def test_non_pii_ui_artifact_filters_code_types_clocks_and_clipped_noise():
     assert _is_non_pii_ui_artifact("81%63%0%26%il", "81%63%0%26%il", 0.92)
     assert _is_non_pii_ui_artifact("Maccy Q", "Maccy Q type to search...", 0.95)
     assert _is_non_pii_ui_artifact("Decmber 20, 2026", "Decmber 20, 2026 11:55AM", 0.90)
-    # Must NEVER filter a real secret typed into Maccy's search bar!
+    assert _is_non_pii_ui_artifact("yungalgo@machine ~/Desktc", "yungalgo@machine ~/Desktc", 0.90)
+    # Must NEVER filter a real secret typed into Maccy's search bar or after a shell prompt!
     assert not _is_non_pii_ui_artifact("4021 Ridgecrest", "Maccy Q 4021 Ridgecrest", 0.95)
+    assert not _is_non_pii_ui_artifact("algo@34.152.213.130", "yungalgo@machine ~/repos $ ssh algo@34.152.213.130", 0.98)
     # Must NEVER filter real secrets, PINs, or addresses!
     assert not _is_non_pii_ui_artifact("348350", "348350", 0.96)
     assert not _is_non_pii_ui_artifact("1234", "PIN=1234", 0.99)
@@ -127,6 +129,40 @@ def test_recognizer_spatial_pos_cache_tolerates_2px_jitter_but_invalidates_on_pi
     changed[55:65, 90:100] = 10
     miss = rec._lookup_pos_cache(changed, jittered, jittered.crop(changed), 400, 200)
     assert miss is None
+
+
+def test_recognizer_sig_cache_survives_vertical_scroll_and_hdmi_noise_but_invalidates_on_edit():
+    import numpy as np
+
+    from screen_redact.rec import Recognizer, _CachedReading
+
+    rec = Recognizer.__new__(Recognizer)
+    rec.noise_tol = 8
+    rec.reset()
+
+    rng = np.random.default_rng(123)
+    strip = np.full((22, 180, 3), 24, dtype=np.uint8)
+    # Draw crisp high-contrast synthetic glyphs inside the strip
+    strip[4:18, 10:15] = 235
+    strip[4:18, 25:32] = 235
+    strip[10:14, 40:80] = 235
+
+    rd = _CachedReading("API_TOKEN=secret", 0.99, ())
+    sig = rec._crop_sig(strip)
+    rec._put_sig_cache(sig, strip.copy(), rd)
+
+    # Simulate scrolling the exact strip to a totally different Y with +/-4 HDMI capture noise
+    noisy = np.clip(strip.astype(np.int16) + rng.integers(-4, 5, size=strip.shape), 0, 255).astype(
+        np.uint8
+    )
+    hit = rec._lookup_sig_cache(rec._crop_sig(noisy), noisy)
+    assert hit is not None
+    assert hit.text == "API_TOKEN=secret"
+
+    # Change 1 glyph (e.g. '3' -> '8') -> MUST NOT falsely hit sig_cache!
+    edited = strip.copy()
+    edited[6:16, 100:108] = 235
+    assert rec._lookup_sig_cache(rec._crop_sig(edited), edited) is None
 
 
 def test_propagate_flagged_spans_catches_left_and_right_duplicates_with_ocr_confusables():

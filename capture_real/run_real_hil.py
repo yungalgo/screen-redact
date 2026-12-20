@@ -264,8 +264,43 @@ def play_real_apps_sequence(
                 time.sleep(0.10)
 
         seg = mark_start("cmux_split", "static")
-        time.sleep(hold_sec)
+        time.sleep(hold_sec * 0.75)
         mark_end(seg)
+
+        # 1b. Live typing + rapid streaming output/scroll + bottom waveform animation in left pane
+        # while secrets stay live & masked in right pane (directly stress-tests real-world flicker!).
+        if len(surfaces) >= 2:
+            stress_py = cmux.temp_dir / "typing_scroll_stress.py"
+            stress_py.write_text(
+                "import sys, time\n"
+                "sys.stdout.write('\\n> ')\n"
+                "sys.stdout.flush()\n"
+                "msg = 'uv run pytest -v && python -m screen_redact.live --capture --require-classifier'\n"
+                "for ch in msg:\n"
+                "    sys.stdout.write(ch); sys.stdout.flush(); time.sleep(0.032)\n"
+                "sys.stdout.write('\\n')\n"
+                "for i in range(36):\n"
+                "    sys.stdout.write(f'[{i:02d}] pass test_stage_{i%6} latency={8.2 + (i%5)*0.4:.1f}ms PORT=8080\\n')\n"
+                "    sys.stdout.flush(); time.sleep(0.065)\n"
+                "bars = ['▁▂▃▅▆▇█▇▆▅▃▂▁', '▂▄▆█▇▅▃▂▃▅▇█▆▄', '▃▆█▆▃▁▂▄▆█▆▄▂▁', '▅▇▅▃▂▄▆█▆▄▂▃▅▇']\n"
+                "for k in range(36):\n"
+                "    sys.stdout.write('\\r  listening ' + bars[k % 4] + f'  {k*50:4d}ms  ')\n"
+                "    sys.stdout.flush(); time.sleep(0.050)\n"
+                "sys.stdout.write('\\n')\n",
+                encoding="utf-8",
+            )
+            seg = mark_start("cmux_typing_scroll_waveform", "dynamic")
+            _cmux_cmd(
+                "send",
+                "--window",
+                cmux.window_ref or "",
+                "--surface",
+                surfaces[0],
+                f"python3 {stress_py}\n",
+                check=False,
+            )
+            time.sleep(7.5)
+            mark_end(seg)
 
         # 2. Real Maccy popped right ON TOP OF clean cmux
         if len(surfaces) >= 2:

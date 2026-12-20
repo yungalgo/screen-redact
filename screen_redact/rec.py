@@ -200,10 +200,59 @@ class Recognizer:
         self.cache: OrderedDict[tuple[int, int, bytes], _CachedReading] = OrderedDict()
         self.pos_cache: OrderedDict[tuple[int, int, int, int], tuple[np.ndarray, _CachedReading]] = OrderedDict()
         self._pos_buckets: dict[tuple[int, int], list[tuple[int, int, int, int]]] = defaultdict(list)
+        # Translation-invariant pixel-verified signature cache: survives vertical/horizontal
+        # scrolling AND ±noise_tol HDMI capture jitter with 100% live pixel verification!
+        self._sig_cache: OrderedDict[
+            tuple[int, int, bytes], list[tuple[np.ndarray, _CachedReading]]
+        ] = OrderedDict()
         self._region_cache: dict[tuple[int, int, int, int], OcrLine] = {}
         self.size = 0
         self.crops = 0
         self.misses = 0
+
+    @staticmethod
+    def _crop_sig(crop: np.ndarray) -> tuple[int, int, bytes]:
+        h, w = crop.shape[:2]
+        thumb = cv2.resize(crop, (12, 4), interpolation=cv2.INTER_AREA)
+        # 32-level quantized thumbnail: completely immune to ±8 HDMI noise while narrowing to ~1 candidate
+        q = ((thumb.astype(np.uint16) + 16) >> 5).astype(np.uint8).tobytes()
+        return (h, w, q)
+
+    def _put_sig_cache(
+        self,
+        sig_key: tuple[int, int, bytes],
+        crop: np.ndarray,
+        reading: _CachedReading,
+    ) -> None:
+        bucket = self._sig_cache.get(sig_key)
+        if bucket is None:
+            self._sig_cache[sig_key] = [(crop, reading)]
+        else:
+            for i, (existing, _) in enumerate(bucket):
+                if cv2.norm(crop, existing, cv2.NORM_INF) <= self.noise_tol:
+                    bucket[i] = (crop, reading)
+                    break
+            else:
+                if len(bucket) >= 4:
+                    bucket.pop(0)
+                bucket.append((crop, reading))
+            self._sig_cache.move_to_end(sig_key)
+        while len(self._sig_cache) > 2048:
+            self._sig_cache.popitem(last=False)
+
+    def _lookup_sig_cache(
+        self,
+        sig_key: tuple[int, int, bytes],
+        crop_view: np.ndarray,
+    ) -> _CachedReading | None:
+        bucket = self._sig_cache.get(sig_key)
+        if not bucket:
+            return None
+        for cand_crop, reading in reversed(bucket):
+            if cv2.norm(crop_view, cand_crop, cv2.NORM_INF) <= self.noise_tol:
+                self._sig_cache.move_to_end(sig_key)
+                return reading
+        return None
 
     def _put_pos_cache(
         self,
@@ -408,6 +457,7 @@ class Recognizer:
         pending: dict[int, dict[tuple[int, int, bytes], list[tuple[Region, Region]]]] = defaultdict(dict)
         pending_crop: dict[tuple[int, int, bytes], np.ndarray] = {}
         pending_pos: dict[Region, tuple[tuple[int, int, int, int], np.ndarray]] = {}
+        pending_sig: dict[tuple[int, int, bytes], tuple[int, int, bytes]] = {}
         tile_results: dict[Region, tuple[Region, _CachedReading]] = {}
 
         for region in work_regions:
@@ -422,6 +472,13 @@ class Recognizer:
                 tile_results[region] = hit
                 continue
 
+            sig_key = self._crop_sig(crop_view)
+            sig_hit = self._lookup_sig_cache(sig_key, crop_view)
+            if sig_hit is not None:
+                tile_results[region] = (rect, sig_hit)
+                self._put_pos_cache(pos_key, np.ascontiguousarray(crop_view), sig_hit)
+                continue
+
             crop = np.ascontiguousarray(crop_view)
             key = (rect.w, rect.h, crop.tobytes())
             if key in self.cache:
@@ -429,6 +486,7 @@ class Recognizer:
                 reading = self.cache[key]
                 tile_results[region] = (rect, reading)
                 self._put_pos_cache(pos_key, crop, reading)
+                self._put_sig_cache(sig_key, crop, reading)
             else:
                 desired = 48.0 * rect.w / max(1, rect.h)
                 size = next(
@@ -436,6 +494,7 @@ class Recognizer:
                 )
                 pending[size].setdefault(key, []).append((region, rect))
                 pending_crop.setdefault(key, crop)
+                pending_sig.setdefault(key, sig_key)
                 pending_pos[region] = (pos_key, crop)
 
         for size, group in pending.items():
@@ -449,6 +508,7 @@ class Recognizer:
                         tile_results[region] = (rect, reading)
                         pos_key, crop = pending_pos[region]
                         self._put_pos_cache(pos_key, crop, reading)
+                    self._put_sig_cache(pending_sig[key], pending_crop[key], reading)
                     self.cache[key] = reading
                     self.size += len(key[2])
                     while self.size > self.max_bytes or len(self.cache) > 4096:

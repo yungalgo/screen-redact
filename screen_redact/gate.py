@@ -120,10 +120,13 @@ class Gate:
         resolve=None,
         mask_fill: tuple[int, int, int] = (0, 0, 0),
         mask_border: tuple[int, int, int] | None = None,
+        hold_last_safe_ms: int = 0,
     ):
         if (
             not all(type(v) is int and v > 0 for v in (width, height, delay_ms, fps))
             or delay_ms > 10_000
+            or type(hold_last_safe_ms) is not int
+            or hold_last_safe_ms < 0
         ):
             raise ValueError("Invalid geometry, rate or delay")
         self._input_timeout = input_timeout
@@ -132,6 +135,7 @@ class Gate:
         self._mask_fill = mask_fill
         self._mask_border = mask_border
         self._delay = delay_ms * 1_000_000
+        self._hold_last_safe_ns = hold_last_safe_ms * 1_000_000
         self._period = 1_000_000_000 // fps
         self._shape = (height, width, 3)
         self._black = bytes(width * height * 3)
@@ -139,6 +143,10 @@ class Gate:
         self._slots = deque()
         self._work = deque()
         self._last = None
+        self._last_ready: _Job | None = None
+        self._last_safe_pixels: bytes | None = None
+        self._last_safe_boxes: tuple[Box, ...] = ()
+        self._last_safe_ns: int = 0
         self._time = -1
         self._cv = Condition()
         self.capacity = (fps * delay_ms + 999) // 1000 + 5
@@ -208,13 +216,57 @@ class Gate:
                 job.refs += 1
                 same = True
             else:
-                if self._last is not None and self._last.refs <= 0:
+                if (
+                    self._last is not None
+                    and self._last.refs <= 0
+                    and self._last is not self._last_ready
+                ):
                     self._last.original = b""
                     self._last.analysis = None
                     self._last.result = None
                 job = _Job(pixels, due, refs=1)
                 self._last = job
                 self._work.append(job)
+            self._slots.append((self.accepted, stamp, due, job, same))
+            self.accepted += 1
+            self.peak_slots = max(self.peak_slots, len(self._slots))
+            self._cv.notify_all()
+
+    def submit_hold(self, captured_ns: int | None = None):
+        """Hold the most recent ALREADY-VERIFIED job for 1 tick during analyzer backpressure.
+
+        Unlike re-submitting an unfinished in-flight frame (which extends a slow job and causes
+        cascading late flashes), reusing `_last_ready` guarantees this tick resolves immediately
+        with already-approved pixels while the in-flight frame finishes cleanly.
+        """
+        now = perf_counter_ns()
+        stamp = now if captured_ns is None else captured_ns
+        with self._cv:
+            if self._ended:
+                raise RuntimeError("Input closed")
+            if (
+                type(stamp) is not int
+                or stamp < 0
+                or stamp <= self._time
+                or stamp > now
+            ):
+                raise ValueError("Invalid capture clock")
+            if len(self._slots) >= self.capacity:
+                raise BufferError("Output stalled. Stop capture.")
+            self._time = stamp
+            due = stamp + self._delay
+            job = self._last_ready
+            if job is not None and not job.failure and (job.result is not None or job.original):
+                job.refs += 1
+                same = True
+            elif self._last is not None and not self._last.failure:
+                job = self._last
+                job.expires = due
+                job.refs += 1
+                same = True
+            else:
+                job = None
+                same = False
             self._slots.append((self.accepted, stamp, due, job, same))
             self.accepted += 1
             self.peak_slots = max(self.peak_slots, len(self._slots))
@@ -281,6 +333,18 @@ class Gate:
                 self.failures += bool(error)
                 if err_type:
                     self.last_error_type = err_type
+                if not error:
+                    prev_ready = self._last_ready
+                    self._last_ready = job
+                    if (
+                        prev_ready is not None
+                        and prev_ready is not job
+                        and prev_ready is not self._last
+                        and prev_ready.refs <= 0
+                    ):
+                        prev_ready.original = b""
+                        prev_ready.analysis = None
+                        prev_ready.result = None
                 if (
                     job.ready > job.expires
                     and len(self._work) > 1
@@ -290,18 +354,24 @@ class Gate:
                     skipped.failure = "overload"
                     skipped.original = b""
                     self.expired += 1
-                if self._resolve is None and job is not self._last:
+                if (
+                    self._resolve is None
+                    and job is not self._last
+                    and job is not self._last_ready
+                ):
                     job.original = b""
 
     def end(self):
         """Seal the input, preserving outstanding decisions through final output."""
         with self._cv:
             self._ended = True
-            if self._last is not None and self._last.refs <= 0:
-                self._last.original = b""
-                self._last.analysis = None
-                self._last.result = None
+            for ref in (self._last, self._last_ready):
+                if ref is not None and ref.refs <= 0:
+                    ref.original = b""
+                    ref.analysis = None
+                    ref.result = None
             self._last = None
+            self._last_ready = None
             self._cv.notify_all()
 
     def take(self) -> Output:
@@ -371,12 +441,38 @@ class Gate:
                     boxes = job.boxes
                     status = "checked"
                     cost = job.cost
-                if job.refs <= 0 and job is not self._last:
+                if (
+                    job.refs <= 0
+                    and job is not self._last
+                    and job is not self._last_ready
+                ):
                     job.original = b""
                     job.analysis = None
                     job.result = None
+            released = perf_counter_ns()
+            if status == "checked":
+                self._last_safe_pixels = pixels
+                self._last_safe_boxes = boxes
+                self._last_safe_ns = released
+            elif (
+                status in ("late", "overload")
+                and self._hold_last_safe_ns > 0
+                and self._last_safe_pixels is not None
+                and (released - self._last_safe_ns) <= self._hold_last_safe_ns
+            ):
+                # Fail-closed transient hold: re-emit the already-verified, already-redacted
+                # previous frame instead of strobing full-screen black during typing/scrolling.
+                # Hard blackout still fires immediately on scan_error, missing, Frame 0, or stall.
+                status = "held"
+                pixels = self._last_safe_pixels
+                boxes = self._last_safe_boxes
+                reused = True
+            else:
+                self._last_safe_pixels = None
+                self._last_safe_boxes = ()
+                self._last_safe_ns = 0
             return Output(
-                seq, stamp, due, perf_counter_ns(), status, boxes, pixels, cost, reused
+                seq, stamp, due, released, status, boxes, pixels, cost, reused
             )
 
     def __iter__(self):
@@ -398,6 +494,9 @@ class Gate:
             self._cancel = True
             self._ended = True
             self._last = None
+            self._last_ready = None
+            self._last_safe_pixels = None
+            self._last_safe_boxes = ()
             self._slots.clear()
             self._work.clear()
             self._cv.notify_all()

@@ -259,3 +259,74 @@ class BufferTests(unittest.TestCase):
         self.assertGreater(held, 0)
         self.assertTrue(all(o.status == "checked" for o in outputs))
         self.assertTrue(all(o.boxes == COVER.boxes for o in outputs))
+
+    def test_fail_closed_hold_last_safe_eliminates_late_blackout_but_blacks_out_on_error_or_stall(self):
+        # Frame 0 passes cleanly (masked pixels); Frame 1 takes 110ms (>60ms delay -> held);
+        # Frame 2 raises scan_error -> MUST drop immediately to solid black (never hold on error!).
+        calls = [0]
+
+        def flaky_scan(arr):
+            calls[0] += 1
+            if calls[0] == 1:
+                return Masks(((0, 0, 1, 1),))
+            if calls[0] == 2:
+                sleep(0.11)
+                return KEEP
+            raise RuntimeError("detector boom")
+
+        with Gate(
+            flaky_scan,
+            width=2,
+            height=2,
+            delay_ms=60,
+            fps=30,
+            hold_last_safe_ms=400,
+        ) as gate:
+            gate.submit(FIRST)
+            out0 = gate.take()
+            self.assertEqual(out0.status, "checked")
+            self.assertEqual(out0.boxes, ((0, 0, 1, 1),))
+
+            # Frame 1 exceeds 60ms deadline -> MUST emit already-verified out0 pixels with status="held"!
+            gate.submit(SECOND)
+            out1 = gate.take()
+            self.assertEqual(out1.status, "held")
+            self.assertEqual(out1.bgr, out0.bgr)
+            self.assertEqual(out1.boxes, out0.boxes)
+
+            # Wait for Frame 1 worker to finish so Frame 2 runs and raises scan_error
+            sleep(0.08)
+            third = bytes(range(200, 212))
+            gate.submit(third)
+            out2 = gate.take()
+            self.assertEqual(out2.status, "scan_error")
+            self.assertEqual(out2.bgr, bytes(12))
+            self.assertEqual(out2.boxes, ((0, 0, 2, 2),))
+
+    def test_submit_hold_reuses_last_ready_job_instead_of_in_flight_job(self):
+        calls = [0]
+
+        def slow_second(_):
+            calls[0] += 1
+            if calls[0] == 1:
+                return Masks(((0, 0, 1, 1),))
+            sleep(0.12)
+            return KEEP
+
+        with Gate(slow_second, width=2, height=2, delay_ms=60, fps=30, hold_last_safe_ms=400) as gate:
+            gate.submit(FIRST)
+            out0 = gate.take()
+            self.assertEqual(out0.status, "checked")
+
+            # Start slow frame 1, then immediately submit_hold() for frame 2 while frame 1 is in flight!
+            gate.submit(SECOND)
+            sleep(0.01)
+            gate.submit_hold()
+            out1 = gate.take()
+            out2 = gate.take()
+            self.assertEqual(out1.status, "held")
+            self.assertEqual(out1.bgr, out0.bgr)
+            # Frame 2 reused the ALREADY-VERIFIED out0 job directly (checked, not cascading late)!
+            self.assertEqual(out2.status, "checked")
+            self.assertEqual(out2.bgr, out0.bgr)
+            self.assertTrue(out2.reused)

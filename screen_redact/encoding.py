@@ -134,24 +134,74 @@ def encode_screen_lines(
         encs = fast.encode_batch(texts, add_special_tokens=False)
     else:
         encs = [fast.encode(t, add_special_tokens=False) for t in texts]
+
+    sw_inv = 1000.0 / max(1, screen_w)
+    sh_inv = 1000.0 / max(1, screen_h)
+    nl_id = sids.newline_id
     non_empty_seen = False
+
     for (line_idx, line), enc in zip(non_empty, encs, strict=True):
-        if not enc.ids:
+        ids = enc.ids
+        if not ids:
             continue
 
+        r = line.region
+        y0 = round(r.y * sh_inv)
+        if y0 < 0:
+            y0 = 0
+        elif y0 > 1000:
+            y0 = 1000
+        y1 = round(r.bottom * sh_inv)
+        if y1 < y0:
+            y1 = y0
+        elif y1 > 1000:
+            y1 = 1000
+        bh = y1 - y0
+
         if non_empty_seen:
-            line_box = line.region.normalized_bbox(screen_w, screen_h)
-            input_ids.append(sids.newline_id)
-            bboxes.append(line_box)
+            lx0 = max(0, min(1000, round(r.x * sw_inv)))
+            lx1 = max(lx0, min(1000, round(r.right * sw_inv)))
+            input_ids.append(nl_id)
+            bboxes.append((lx0, y0, lx1, y1, lx1 - lx0, bh))
             line_indices.append(-1)
             char_spans.append((0, 0))
         non_empty_seen = True
 
-        for tid, (c0, c1) in zip(enc.ids, enc.offsets, strict=True):
-            input_ids.append(int(tid))
-            bboxes.append(_token_bbox6(line, c0, c1, screen_w, screen_h))
+        n_chars = len(line.text)
+        cspans = line.char_spans
+        has_spans = bool(cspans) and len(cspans) == n_chars
+        rx = r.x
+        rright = r.right
+        rw_div_n = (r.w / n_chars) if n_chars > 0 else 0.0
+
+        for tid, (c0, c1) in zip(ids, enc.offsets, strict=True):
+            if has_spans and 0 <= c0 < c1 <= n_chars:
+                px0 = cspans[c0].x0
+                px1 = cspans[c1 - 1].x1
+                if px1 < px0:
+                    px0, px1 = px1, px0
+            elif n_chars > 0 and 0 <= c0 < c1 <= n_chars:
+                px0 = rx + round(rw_div_n * c0)
+                px1 = rx + round(rw_div_n * c1)
+            else:
+                px0 = rx
+                px1 = rright
+
+            x0 = round(px0 * sw_inv)
+            if x0 < 0:
+                x0 = 0
+            elif x0 > 1000:
+                x0 = 1000
+            x1 = round(px1 * sw_inv)
+            if x1 < x0:
+                x1 = x0
+            elif x1 > 1000:
+                x1 = 1000
+
+            input_ids.append(tid)
+            bboxes.append((x0, y0, x1, y1, x1 - x0, bh))
             line_indices.append(line_idx)
-            char_spans.append((int(c0), int(c1)))
+            char_spans.append((c0, c1))
 
     return EncodedScreen(
         input_ids=input_ids,
