@@ -26,6 +26,70 @@ _LEVELS = (
 )
 
 
+_TRT_ROWS = 64
+_TRT_WIDTHS = (320, 640, 1024)
+
+
+class _RecTrt:
+    """Dynamic uint8-input FP16 TensorRT 10.x runner for PP-OCRv5 mobile recognition."""
+
+    def __init__(self, ort, raw_model: bytes, model_path: Path):
+        from .compact import compact, specialize_u8_dynamic
+        from .trt import trt_build_clock_lock, trt_cache_dir, trt_provider_options
+
+        packed, self.classes = compact(raw_model)
+        spec = specialize_u8_dynamic(packed, in_name="sr_bgr_u8", height=48)
+        cache = trt_cache_dir(model_path, "rec_u8_dyn_fp16_b64")
+        trt_opts = trt_provider_options(
+            cache,
+            min_shapes="sr_bgr_u8:1x48x64x3",
+            opt_shapes="sr_bgr_u8:32x48x320x3",
+            max_shapes="sr_bgr_u8:64x48x1024x3",
+            fp16=True,
+            opt_level=2,
+            workspace_mb=2048,
+        )
+        opts = ort.SessionOptions()
+        opts.intra_op_num_threads = 1
+        opts.inter_op_num_threads = 1
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        with trt_build_clock_lock(cache):
+            self.session = ort.InferenceSession(
+                spec,
+                opts,
+                providers=[
+                    ("TensorrtExecutionProvider", trt_opts),
+                    ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"}),
+                ],
+            )
+        if "TensorrtExecutionProvider" not in self.session.get_providers():
+            raise RuntimeError("TensorRT EP unavailable for text recognizer")
+        self.meta = self.session.get_modelmeta()
+        self.input_name = self.session.get_inputs()[0].name
+        self.output_names = [o.name for o in self.session.get_outputs()]
+
+    def prime(self):
+        for b, w in ((1, 320), (32, 320), (64, 320), (32, 640), (16, 1024)):
+            self.run(np.full((b, 48, w, 3), 128, dtype=np.uint8))
+
+    def run(self, batch_u8: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if batch_u8.ndim != 4 or batch_u8.shape[1] != 48 or batch_u8.shape[3] != 3:
+            raise RuntimeError(f"Unexpected TRT recognizer input {batch_u8.shape}")
+        if batch_u8.dtype != np.uint8:
+            raise ValueError("Unexpected TRT recognizer dtype")
+        if not batch_u8.flags.c_contiguous:
+            batch_u8 = np.ascontiguousarray(batch_u8)
+        values, indices = self.session.run(self.output_names, {self.input_name: batch_u8})
+        if (
+            values.shape != indices.shape
+            or values.ndim != 3
+            or values.shape[0] != len(batch_u8)
+            or values.shape[2] != 1
+        ):
+            raise RuntimeError("Unexpected TRT recognizer output shape")
+        return values[:, :, 0].astype(np.float32), indices[:, :, 0]
+
+
 @dataclass(frozen=True, slots=True)
 class _CachedReading:
     text: str
@@ -50,22 +114,40 @@ class Recognizer:
         if sha256(data).hexdigest() != REC_SHA256:
             raise RuntimeError("SHA-256 mismatch on recognizer weights")
 
+        if device == "cuda":
+            from .trt import ensure_trt_dll_paths
+
+            ensure_trt_dll_paths()
         import onnxruntime as ort
 
         self.device = device
         self.noise_tol = noise_tol
         self.fixed = None
+        self._trt: _RecTrt | None = None
+        self._u8_bufs: dict[int, np.ndarray] = {}
 
         if device == "cuda":
             if "CUDAExecutionProvider" not in ort.get_available_providers():
                 raise RuntimeError("CUDA is required for live recognizer")
             if fixed:
-                from .cuda import ROWS, WIDTHS, Reader
+                from .trt import trt_available
 
-                self.fixed = Reader(ort, data)
-                classes = self.fixed.classes
-                chars = self.fixed.meta.custom_metadata_map["character"].splitlines()
-                self.rows, self.widths = ROWS, WIDTHS
+                if trt_available(ort):
+                    self._trt = _RecTrt(ort, data, model)
+                    classes = self._trt.classes
+                    chars = self._trt.meta.custom_metadata_map["character"].splitlines()
+                    self.rows, self.widths = _TRT_ROWS, _TRT_WIDTHS
+                    self._u8_bufs = {
+                        w: np.full((_TRT_ROWS, 48, w, 3), 128, dtype=np.uint8)
+                        for w in _TRT_WIDTHS
+                    }
+                else:
+                    from .cuda import ROWS, WIDTHS, Reader
+
+                    self.fixed = Reader(ort, data)
+                    classes = self.fixed.classes
+                    chars = self.fixed.meta.custom_metadata_map["character"].splitlines()
+                    self.rows, self.widths = ROWS, WIDTHS
             else:
                 self.rows, self.widths = 16, (128, 320, 640, 1024)
                 opts = ort.SessionOptions()
@@ -117,13 +199,72 @@ class Recognizer:
     def reset(self):
         self.cache: OrderedDict[tuple[int, int, bytes], _CachedReading] = OrderedDict()
         self.pos_cache: OrderedDict[tuple[int, int, int, int], tuple[np.ndarray, _CachedReading]] = OrderedDict()
+        self._pos_buckets: dict[tuple[int, int], list[tuple[int, int, int, int]]] = defaultdict(list)
         self._region_cache: dict[tuple[int, int, int, int], OcrLine] = {}
         self.size = 0
         self.crops = 0
         self.misses = 0
 
+    def _put_pos_cache(
+        self,
+        pos_key: tuple[int, int, int, int],
+        crop: np.ndarray,
+        reading: _CachedReading,
+    ) -> None:
+        is_new = pos_key not in self.pos_cache
+        self.pos_cache[pos_key] = (crop, reading)
+        self.pos_cache.move_to_end(pos_key)
+        if is_new:
+            bkey = (pos_key[0] >> 4, pos_key[1] >> 4)
+            self._pos_buckets[bkey].append(pos_key)
+
+    def _lookup_pos_cache(
+        self,
+        bgr: np.ndarray,
+        rect: Region,
+        crop: np.ndarray,
+        width: int,
+        height: int,
+    ) -> tuple[Region, _CachedReading] | None:
+        pos_key = rect.xywh()
+        prev = self.pos_cache.get(pos_key)
+        if prev is not None and cv2.norm(crop, prev[0], cv2.NORM_INF) <= self.noise_tol:
+            self.pos_cache.move_to_end(pos_key)
+            return rect, prev[1]
+
+        # Jitter-tolerant spatial lookup: if detector shifted 1-6px (e.g. tile4 <-> 1600x928
+        # or 1280x720 motion where 1px = 2px full-res), verify the EXACT pixels at prev_rect!
+        bx, by = rect.x >> 4, rect.y >> 4
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                cands = self._pos_buckets.get((bx + dx, by + dy))
+                if not cands:
+                    continue
+                for ck in cands:
+                    px, py, pw, ph = ck
+                    if (
+                        abs(rect.x - px) <= 6
+                        and abs(rect.y - py) <= 6
+                        and abs(rect.w - pw) <= 16
+                        and abs(rect.h - ph) <= 6
+                        and px + pw <= width
+                        and py + ph <= height
+                    ):
+                        entry = self.pos_cache.get(ck)
+                        if entry is None:
+                            continue
+                        if (
+                            cv2.norm(bgr[py : py + ph, px : px + pw], entry[0], cv2.NORM_INF)
+                            <= self.noise_tol
+                        ):
+                            self.pos_cache.move_to_end(ck)
+                            return Region(px, py, pw, ph), entry[1]
+        return None
+
     def prime(self):
-        if self.fixed is not None:
+        if self._trt is not None:
+            self._trt.prime()
+        elif self.fixed is not None:
             self.fixed.prime()
         else:
             self.session.run(
@@ -131,42 +272,61 @@ class Recognizer:
             )
 
     def _infer(self, images: list[np.ndarray], bucket_width: int) -> list[_CachedReading]:
-        batch = np.zeros(
-            (len(images), 3, 48, bucket_width),
-            np.float16 if self.fixed is not None else np.float32,
-        )
         scaled_widths: list[int] = []
         orig_widths: list[int] = []
-        for i, crop in enumerate(images):
-            h, w = crop.shape[:2]
-            scaled = min(bucket_width, max(1, round(48 * w / h)))
-            scaled_widths.append(scaled)
-            orig_widths.append(w)
-            rz = cv2.resize(crop, (scaled, 48), interpolation=cv2.INTER_LINEAR)
-            if cv2.mean(rz)[1] < 125:
-                cv2.bitwise_not(rz, dst=rz)
-            if self.fixed is not None:
-                tensor = cv2.LUT(rz, _LEVELS).view(np.float16)
-                batch[i, :, :, :scaled] = tensor.transpose(2, 0, 1)
-            else:
-                batch[i, :, :, :scaled] = rz.transpose(2, 0, 1)
-                batch[i, :, :, :scaled] *= 1.0 / 127.5
-                batch[i, :, :, :scaled] -= 1.0
 
-        if self.fixed is not None:
-            score, best = self.fixed.run(batch)
+        if self._trt is not None:
+            buf = self._u8_bufs[bucket_width]
+            n = len(images)
+            for i, crop in enumerate(images):
+                h, w = crop.shape[:2]
+                scaled = min(bucket_width, max(1, round(48 * w / h)))
+                scaled_widths.append(scaled)
+                orig_widths.append(w)
+                dst = buf[i, :, :scaled, :]
+                cv2.resize(crop, (scaled, 48), dst=dst, interpolation=cv2.INTER_LINEAR)
+                if float(dst[::4, ::4, 1].mean()) < 125.0:
+                    cv2.bitwise_not(dst, dst=dst)
+                if scaled < bucket_width:
+                    buf[i, :, scaled:, :] = 128
+            score, best = self._trt.run(buf[:n])
             if best.shape[1] < 1 or best.min() < 0 or best.max() >= len(self.vocab):
                 raise ValueError("Invalid character index")
         else:
-            (result,) = self.session.run(None, {self.name: batch})
-            if (
-                result.ndim != 3
-                or len(result) != len(images)
-                or result.shape[-1] != len(self.vocab)
-            ):
-                raise RuntimeError("Unexpected recognizer output shape")
-            best = np.argmax(result, axis=2)
-            score = np.take_along_axis(result, best[:, :, None], axis=2)[:, :, 0]
+            batch = np.zeros(
+                (len(images), 3, 48, bucket_width),
+                np.float16 if self.fixed is not None else np.float32,
+            )
+            for i, crop in enumerate(images):
+                h, w = crop.shape[:2]
+                scaled = min(bucket_width, max(1, round(48 * w / h)))
+                scaled_widths.append(scaled)
+                orig_widths.append(w)
+                rz = cv2.resize(crop, (scaled, 48), interpolation=cv2.INTER_LINEAR)
+                if float(rz[::4, ::4, 1].mean()) < 125.0:
+                    cv2.bitwise_not(rz, dst=rz)
+                if self.fixed is not None:
+                    tensor = cv2.LUT(rz, _LEVELS).view(np.float16)
+                    batch[i, :, :, :scaled] = tensor.transpose(2, 0, 1)
+                else:
+                    batch[i, :, :, :scaled] = rz.transpose(2, 0, 1)
+                    batch[i, :, :, :scaled] *= 1.0 / 127.5
+                    batch[i, :, :, :scaled] -= 1.0
+
+            if self.fixed is not None:
+                score, best = self.fixed.run(batch)
+                if best.shape[1] < 1 or best.min() < 0 or best.max() >= len(self.vocab):
+                    raise ValueError("Invalid character index")
+            else:
+                (result,) = self.session.run(None, {self.name: batch})
+                if (
+                    result.ndim != 3
+                    or len(result) != len(images)
+                    or result.shape[-1] != len(self.vocab)
+                ):
+                    raise RuntimeError("Unexpected recognizer output shape")
+                best = np.argmax(result, axis=2)
+                score = np.take_along_axis(result, best[:, :, None], axis=2)[:, :, 0]
 
         if not np.isfinite(score).all():
             raise RuntimeError("Non-finite recognizer confidence")
@@ -186,13 +346,18 @@ class Recognizer:
         return readings
 
     def _tile_region(self, r: Region) -> list[Region]:
-        """Split ultra-wide lines (>1024px at h=48) into overlapping 1:1 tiles."""
+        """Split genuinely ultra-wide lines into overlapping tiles accounting for crop margin."""
         max_w = self.widths[-1]
-        if 48 * r.w <= max_w * max(1, r.h):
+        margin = max(2, min(8, round(r.h * 0.16)))
+        eff_h = max(1, r.h + 2 * margin)
+        eff_w = r.w + 2 * margin
+        # Account for vertical crop margin while allowing up to 1.28x gentle aspect squeeze
+        # (well within PP-OCRv5's horizontal stretch tolerance) to avoid double-tiling normal lines.
+        if 48.0 * eff_w <= 1.28 * max_w * eff_h:
             return [r]
-        tile_w = max(64, int(max_w * r.h / 48))
-        overlap = max(48, min(tile_w // 3, 6 * r.h))
-        step = max(32, tile_w - overlap)
+        tile_w = max(96, int(1.0 * max_w * eff_h / 48.0))
+        overlap = max(48, min(tile_w // 4, 5 * eff_h))
+        step = max(48, tile_w - overlap)
         tiles: list[Region] = []
         x = r.x
         while x < r.right:
@@ -241,58 +406,66 @@ class Recognizer:
         work_regions = [tile for _, tiles in parent_tiles for tile in tiles]
 
         pending: dict[int, dict[tuple[int, int, bytes], list[tuple[Region, Region]]]] = defaultdict(dict)
+        pending_crop: dict[tuple[int, int, bytes], np.ndarray] = {}
         pending_pos: dict[Region, tuple[tuple[int, int, int, int], np.ndarray]] = {}
         tile_results: dict[Region, tuple[Region, _CachedReading]] = {}
 
         for region in work_regions:
             margin = max(2, min(8, round(region.h * 0.16)))
             rect = region.expand(margin, margin, width, height)
-            crop = np.ascontiguousarray(rect.crop(bgr))
+            crop_view = rect.crop(bgr)
             pos_key = rect.xywh()
             self.crops += 1
 
-            prev = self.pos_cache.get(pos_key)
-            if prev is not None and cv2.norm(crop, prev[0], cv2.NORM_INF) <= self.noise_tol:
-                self.pos_cache.move_to_end(pos_key)
-                tile_results[region] = (rect, prev[1])
+            hit = self._lookup_pos_cache(bgr, rect, crop_view, width, height)
+            if hit is not None:
+                tile_results[region] = hit
                 continue
 
+            crop = np.ascontiguousarray(crop_view)
             key = (rect.w, rect.h, crop.tobytes())
             if key in self.cache:
                 self.cache.move_to_end(key)
                 reading = self.cache[key]
                 tile_results[region] = (rect, reading)
-                self.pos_cache[pos_key] = (crop.copy(), reading)
-                self.pos_cache.move_to_end(pos_key)
+                self._put_pos_cache(pos_key, crop, reading)
             else:
                 desired = 48.0 * rect.w / max(1, rect.h)
-                size = next((v for v in self.widths if v >= desired), self.widths[-1])
+                size = next(
+                    (v for v in self.widths if v * 1.12 >= desired), self.widths[-1]
+                )
                 pending[size].setdefault(key, []).append((region, rect))
+                pending_crop.setdefault(key, crop)
                 pending_pos[region] = (pos_key, crop)
 
         for size, group in pending.items():
             keys = list(group)
             for n in range(0, len(keys), self.rows):
                 block = keys[n : n + self.rows]
-                crops = [
-                    np.frombuffer(data, np.uint8).reshape(h, w, 3)
-                    for w, h, data in block
-                ]
+                crops = [pending_crop[k] for k in block]
                 self.misses += len(block)
                 for key, reading in zip(block, self._infer(crops, size), strict=True):
                     for region, rect in group[key]:
                         tile_results[region] = (rect, reading)
                         pos_key, crop = pending_pos[region]
-                        self.pos_cache[pos_key] = (crop.copy(), reading)
-                        self.pos_cache.move_to_end(pos_key)
+                        self._put_pos_cache(pos_key, crop, reading)
                     self.cache[key] = reading
                     self.size += len(key[2])
                     while self.size > self.max_bytes or len(self.cache) > 4096:
                         old, _ = self.cache.popitem(last=False)
                         self.size -= len(old[2])
 
-        while len(self.pos_cache) > 1024:
-            self.pos_cache.popitem(last=False)
+        while len(self.pos_cache) > 2048:
+            old_pk, _ = self.pos_cache.popitem(last=False)
+            bkey = (old_pk[0] >> 4, old_pk[1] >> 4)
+            bucket = self._pos_buckets.get(bkey)
+            if bucket is not None:
+                try:
+                    bucket.remove(old_pk)
+                except ValueError:
+                    pass
+                if not bucket:
+                    del self._pos_buckets[bkey]
 
         fresh_lines: dict[Region, OcrLine] = {}
         for parent, tiles in parent_tiles:

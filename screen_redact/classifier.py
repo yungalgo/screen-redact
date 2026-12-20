@@ -22,14 +22,109 @@ from .ordering import split_spatial_panes
 from .types import OcrLine, TextSpan
 
 _METRIC_LITERAL_RE = re.compile(
-    r"^\d+(?:\.\d+)?\s*(?:ms|s|fps|hz|ghz|mhz|gb|mb|kb|tb|px|%|x\d+)$",
+    r"^\d+(?:\.\d+)?\s*(?:ms|s|fp[s59]|hz|ghz|mhz|gb|mb|kb|tb|px|%|x\d+)$",
     re.IGNORECASE,
 )
+_PERCENT_CLUSTER_RE = re.compile(r"^(?:\d{1,3}%[\sA-Za-z0-9]{0,3}){2,}$")
 _DIFFSTAT_BAR_RE = re.compile(r"^[|\s\d]*[+\-]{3,}[|\s\d+\-]*$")
+_TIME_CLOCK_RE = re.compile(
+    r"\d{1,2}(?:[:.]\d{2}|\d{2})[\s.]*[AP]M\b", re.IGNORECASE
+)
+_MENU_DATE_RE = re.compile(
+    r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+[A-Z][a-z]{2}\s+\d{1,2}\b",
+    re.IGNORECASE,
+)
+_MONTH_DATE_RE = re.compile(
+    r"^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]{0,7}\s+\d{1,2},?\s+20\d{2}$",
+    re.IGNORECASE,
+)
+_MACCY_HINT_RE = re.compile(r"to\s*\(?un\)?pin|to\s+delete", re.IGNORECASE)
+_MACCY_HEADER_RE = re.compile(
+    r"^(?:maccy(?:\s*q)?|type\s+to\s+search\.{0,3})$", re.IGNORECASE
+)
+_SHORT_NUM_PAIR_RE = re.compile(r"^(?:\d{1,2}|[A-Za-z])\s+\d{1,2}$")
+_DEV_PORT_RE = re.compile(r"^port\s+\d{2,5}$", re.IGNORECASE)
+_PUBLIC_CODE_URL_RE = re.compile(
+    r"^(?:https?://)?(?:github\.com|gitlab\.com|huggingface\.co|pypi\.org|npmjs\.com)/[^\s@]+$",
+    re.IGNORECASE,
+)
+_SAFE_INT_ENV_RE = re.compile(
+    r"^(?!.*(?:PIN|CVV|CVC|OTP|CODE|PASS|AUTH|SECRET|TOKEN|KEY))[A-Z][A-Z0-9_]{2,}=\d{1,4}$"
+)
+_CODE_TYPE_KEYWORDS = frozenset(
+    {
+        "string",
+        "number",
+        "boolean",
+        "void",
+        "any",
+        "null",
+        "undefined",
+        "unknown",
+        "never",
+        "object",
+        "bigint",
+        "symbol",
+        "true",
+        "false",
+        "const",
+        "return",
+        "export",
+        "import",
+        "interface",
+        "function",
+        "async",
+        "await",
+        "readonly",
+    }
+)
+_SYSTEM_SIDEBAR_LABELS = frozenset(
+    {
+        "airdrop",
+        "recents",
+        "shared",
+        "applications",
+        "documents",
+        "desktop",
+        "downloads",
+        "icloud",
+        "trash",
+        "locations",
+        "favorites",
+        "tags",
+    }
+)
+_CURSOR_STRIP = "|│▌█▏▎▍▋▊▉"
 
 
-def _is_non_pii_ui_artifact(raw: str, full_line: str) -> bool:
-    """Reject tiny standalone UI cursor/icon blobs, pure telemetry units, and git diffstat bars.
+def _is_menu_bar_status_noise(ln: OcrLine) -> bool:
+    """Return True for live OS menu-bar status widgets/icons at y <= 40 (CPU%, clock, icon glyphs)."""
+    if ln.region.bottom > 40:
+        return False
+    txt = ln.text.strip()
+    if not txt:
+        return True
+    if (
+        _METRIC_LITERAL_RE.fullmatch(txt)
+        or _PERCENT_CLUSTER_RE.fullmatch(txt)
+        or _TIME_CLOCK_RE.search(txt)
+        or _MENU_DATE_RE.search(txt)
+        or _SHORT_NUM_PAIR_RE.fullmatch(txt)
+    ):
+        return True
+    # Clusters of 1-2 char OS menu-bar status icons/badges (e.g. "N 07 M >", "N 9 7 M", "81% 60% 5%")
+    toks = txt.split()
+    return bool(
+        toks
+        and all(
+            len(t) <= 2 or _METRIC_LITERAL_RE.fullmatch(t)
+            for t in toks
+        )
+    )
+
+
+def _is_non_pii_ui_artifact(raw: str, full_line: str, line_conf: float = 1.0) -> bool:
+    """Reject tiny UI cursor/icon blobs, code type literals, clock times, and clipped border OCR noise.
 
     Applied ONLY to neural Ettin2D hits (never to deterministic floor/blocklist/retro_prefix).
     """
@@ -37,12 +132,46 @@ def _is_non_pii_ui_artifact(raw: str, full_line: str) -> bool:
     if not clean:
         return True
     # Standalone 1-2 char OCR blobs (mouse pointer arrows, bullets, checkboxes, corner glyphs).
-    # Typed 1-2 char secret prefixes are still caught retroactively by SessionLedger.retro_prefix!
     if len(clean) <= 2 and len(full_line.strip()) <= 2:
         return True
-    if _METRIC_LITERAL_RE.fullmatch(clean):
+    if _METRIC_LITERAL_RE.fullmatch(clean) or _PERCENT_CLUSTER_RE.fullmatch(clean):
         return True
-    return bool(_DIFFSTAT_BAR_RE.fullmatch(clean))
+    if _DIFFSTAT_BAR_RE.fullmatch(clean):
+        return True
+    # Bare programming/TypeScript primitive type keywords (e.g., `title: string;`, `frameRate: number;`)
+    bare = clean.rstrip(";,):]}>").lstrip("([{<").lower()
+    if bare in _CODE_TYPE_KEYWORDS:
+        return True
+    # All-zero form placeholders (e.g., empty credit card input "0000 0000 0000 0000" / "0O00 ...")
+    if len(clean) >= 4 and set(clean.upper()) <= {"0", "O", " ", "-"}:
+        return True
+    # Public open-source repo URLs without embedded credentials (`user:pass@`)
+    if _PUBLIC_CODE_URL_RE.fullmatch(clean) and "@" not in full_line:
+        return True
+    # Safe non-secret integer config assignments (e.g., MAX_WORKERS=4, PORT=8080, CACHE_TTL=300)
+    if _SAFE_INT_ENV_RE.fullmatch(full_line.strip()):
+        return True
+    # Clock/timestamp readouts, Maccy hotkey hints, dev port numbers, and tiny status/menu badges
+    if (
+        _TIME_CLOCK_RE.search(clean)
+        or _MONTH_DATE_RE.fullmatch(clean)
+        or _MACCY_HINT_RE.search(full_line)
+        or _MACCY_HEADER_RE.fullmatch(clean)
+        or (_SHORT_NUM_PAIR_RE.fullmatch(clean) and len(full_line.strip()) <= 6)
+        or _DEV_PORT_RE.fullmatch(clean)
+    ):
+        return True
+    # OS file-manager sidebar system labels (e.g. Finder "@AirDrop" when icon reads as '@')
+    if clean.lstrip("@•·●○ ").lower() in _SYSTEM_SIDEBAR_LABELS and len(full_line.strip()) <= 16:
+        return True
+    # Short purely alphabetic fragments occluded/clipped along a floating popup border or mid-fade
+    return bool(
+        clean.isalpha()
+        and (
+            (len(clean) <= 5 and len(full_line.strip()) <= 5 and line_conf < 0.88)
+            or (len(clean) <= 12 and len(full_line.strip()) <= 12 and line_conf < 0.85)
+        )
+    )
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -71,6 +200,10 @@ class Ettin2DClassifier:
         if not tok_path.is_file():
             raise FileNotFoundError(f"Missing tokenizer.json in {root}")
 
+        if device == "cuda":
+            from .trt import ensure_trt_dll_paths
+
+            ensure_trt_dll_paths()
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
@@ -79,10 +212,10 @@ class Ettin2DClassifier:
         meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.is_file() else {}
 
         self.threshold = float(
-            threshold if threshold is not None else meta.get("threshold", 0.35)
+            threshold if threshold is not None else meta.get("threshold", 0.30)
         )
         self.threshold_keep = float(
-            max(0.30, self.threshold * 0.85, min(self.threshold, meta.get("threshold_keep", 0.30)))
+            min(self.threshold, meta.get("threshold_keep", round(self.threshold * 0.85, 3)))
         )
         self.buckets = tuple(int(b) for b in meta.get("buckets", DEFAULT_BUCKETS))
         self._pane_cache: OrderedDict[tuple, list[tuple[int, int, int, float]]] = OrderedDict()
@@ -103,21 +236,55 @@ class Ettin2DClassifier:
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 1 if device == "cuda" else 4
         opts.inter_op_num_threads = 1
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
         if device == "cuda":
             if "CUDAExecutionProvider" not in ort.get_available_providers():
                 raise RuntimeError("CUDA is required for live Ettin2DClassifier")
-            providers = ["CUDAExecutionProvider"]
+            from .trt import (
+                trt_available,
+                trt_build_clock_lock,
+                trt_cache_dir,
+                trt_provider_options,
+            )
+
+            if trt_available(ort):
+                min_l = min(self.buckets)
+                max_l = max(self.buckets)
+                opt_l = min(max_l, max(min_l, 512))
+                cache = trt_cache_dir(onnx_path, f"ettin_fp16_v2_{min_l}_{max_l}")
+                trt_opts = trt_provider_options(
+                    cache,
+                    min_shapes=f"input_ids:1x{min_l},attention_mask:1x{min_l},bboxes:1x{min_l}x6",
+                    opt_shapes=f"input_ids:1x{opt_l},attention_mask:1x{opt_l},bboxes:1x{opt_l}x6",
+                    max_shapes=f"input_ids:1x{max_l},attention_mask:1x{max_l},bboxes:1x{max_l}x6",
+                    fp16=True,
+                    opt_level=2,
+                    workspace_mb=4096,
+                )
+                providers: list = [
+                    ("TensorrtExecutionProvider", trt_opts),
+                    "CUDAExecutionProvider",
+                ]
+                with trt_build_clock_lock(cache):
+                    self.session = ort.InferenceSession(
+                        str(onnx_path), opts, providers=providers
+                    )
+                if "TensorrtExecutionProvider" not in self.session.get_providers():
+                    raise RuntimeError("TensorRT EP unavailable for Ettin2DClassifier")
+            else:
+                self.session = ort.InferenceSession(
+                    str(onnx_path), opts, providers=["CUDAExecutionProvider"]
+                )
+                self.session.disable_fallback()
+                if self.session.get_providers()[0] != "CUDAExecutionProvider":
+                    raise RuntimeError("GPU session unavailable for Ettin2DClassifier")
         elif device == "cpu":
-            providers = ["CPUExecutionProvider"]
+            self.session = ort.InferenceSession(
+                str(onnx_path), opts, providers=["CPUExecutionProvider"]
+            )
         else:
             raise ValueError(f"Unsupported device: {device}")
-
-        self.session = ort.InferenceSession(str(onnx_path), opts, providers=providers)
-        if device == "cuda":
-            self.session.disable_fallback()
-            if self.session.get_providers()[0] != "CUDAExecutionProvider":
-                raise RuntimeError("GPU session unavailable for Ettin2DClassifier")
 
         self.input_names = [inp.name for inp in self.session.get_inputs()]
         self.output_name = self.session.get_outputs()[0].name
@@ -213,9 +380,26 @@ class Ettin2DClassifier:
         panes_cached = 0
 
         for idx_group in panes:
-            sub_lines = [lines[i] for i in idx_group]
+            # Filter empty/1-char video blobs and live OS menu-bar status icons/ticks BEFORE
+            # caching and inference so `kept_global`, `sub_lines`, and `pane_sig` ALWAYS align 1:1.
+            kept_pairs = [
+                (gi, lines[gi])
+                for gi in idx_group
+                if len(lines[gi].text.strip()) >= 2
+                and not _is_menu_bar_status_noise(lines[gi])
+            ]
+            if not kept_pairs:
+                panes_cached += 1
+                continue
+            kept_global = [gi for gi, _ in kept_pairs]
+            sub_lines = [ln for _, ln in kept_pairs]
             pane_sig = tuple(
-                (ln.region.x >> 4, ln.region.y >> 4, ln.text) for ln in sub_lines
+                (
+                    ln.region.x >> 4,
+                    ln.region.y >> 4,
+                    ln.text.strip(_CURSOR_STRIP) if len(ln.text) >= 6 else ln.text,
+                )
+                for ln in sub_lines
             )
             cached = self._pane_cache.get(pane_sig)
             if cached is not None:
@@ -242,10 +426,10 @@ class Ettin2DClassifier:
                     self._pane_cache.popitem(last=False)
 
             for local_li, s, e, score in raw_local:
-                global_li = idx_group[local_li]
+                global_li = kept_global[local_li]
                 ln = lines[global_li]
                 raw_text = ln.text[s:e]
-                if _is_non_pii_ui_artifact(raw_text, ln.text):
+                if _is_non_pii_ui_artifact(raw_text, ln.text, ln.confidence):
                     continue
                 lkey = (ln.region.x >> 5, ln.region.y >> 5, ln.text)
                 was_active = lkey in self._active_line_keys

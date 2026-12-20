@@ -1,5 +1,132 @@
-from screen_redact.pipeline import propagate_flagged_spans
+from screen_redact.classifier import _is_non_pii_ui_artifact
+from screen_redact.pipeline import propagate_flagged_spans, spans_to_masks
 from screen_redact.types import OcrLine, Region, TextSpan
+
+
+def test_spans_to_masks_clamps_vertically_against_clean_neighbors():
+    # Three tightly-packed terminal lines where det slightly overlapped the neighbor below:
+    # Clean line above (y=100..120), secret line (y=121..146 overlaps below!), clean line below (y=142..162).
+    lines = [
+        OcrLine(Region(40, 100, 400, 20), "PORT=8080", 0.99),
+        OcrLine(Region(40, 121, 400, 25), "API_KEY=sk-proj-secret123456", 0.99),
+        OcrLine(Region(40, 142, 400, 20), "LOG_LEVEL=info", 0.99),
+    ]
+    masks = spans_to_masks(lines, [TextSpan(1, 0, 28, "ettin2d", 0.95)], 2560, 1440)
+    assert len(masks.boxes) == 1
+    _x, y, _w, h = masks.boxes[0]
+    # Must NEVER touch line above (bottom=120) or line below (top=142)!
+    assert y >= 120, f"Mask bled into line above: y={y} < 120"
+    assert y + h <= 142, f"Mask bled into line below: bottom={y + h} > 142"
+
+
+def test_non_pii_ui_artifact_filters_code_types_clocks_and_clipped_noise():
+    assert _is_non_pii_ui_artifact("string;", "title: string;", 0.99)
+    assert _is_non_pii_ui_artifact("number;", "frameRate: number;", 0.99)
+    assert _is_non_pii_ui_artifact("20, 2026 9:46 AM", "First copy time: Dec 20, 2026 9:46 AM", 0.95)
+    assert _is_non_pii_ui_artifact("uMom", "uMom", 0.72)
+    assert _is_non_pii_ui_artifact("0O00 00OO 0000 0O00", "0O00 00OO 0000 0O00", 0.95)
+    assert _is_non_pii_ui_artifact("N 97", "N 97", 0.92)
+    assert _is_non_pii_ui_artifact("github.com/yungalgo", "Repo: https://github.com/yungalgo/screen-redact", 0.99)
+    assert _is_non_pii_ui_artifact("S=4", "MAX_WORKERS=4", 0.99)
+    assert _is_non_pii_ui_artifact("@AirDrop", "@AirDrop", 0.95)
+    assert _is_non_pii_ui_artifact("Applcatic", "Applcatic", 0.78)
+    assert _is_non_pii_ui_artifact("20, 20281117 AM", "20, 20281117 AM", 0.95)
+    assert _is_non_pii_ui_artifact("202811:21.AM", "20, 202811:21.AM", 0.95)
+    assert _is_non_pii_ui_artifact("81%63%0%26%il", "81%63%0%26%il", 0.92)
+    assert _is_non_pii_ui_artifact("Maccy Q", "Maccy Q type to search...", 0.95)
+    assert _is_non_pii_ui_artifact("Decmber 20, 2026", "Decmber 20, 2026 11:55AM", 0.90)
+    # Must NEVER filter a real secret typed into Maccy's search bar!
+    assert not _is_non_pii_ui_artifact("4021 Ridgecrest", "Maccy Q 4021 Ridgecrest", 0.95)
+    # Must NEVER filter real secrets, PINs, or addresses!
+    assert not _is_non_pii_ui_artifact("348350", "348350", 0.96)
+    assert not _is_non_pii_ui_artifact("1234", "PIN=1234", 0.99)
+    assert not _is_non_pii_ui_artifact("Suite 530", "Suite 530", 0.98)
+    assert not _is_non_pii_ui_artifact("Silk@4988v70eF@4", "Password: Silk@4988v70eF@4", 0.99)
+
+
+def test_classifier_pane_cache_keeps_line_index_alignment_when_1char_blobs_disappear():
+    from collections import OrderedDict
+
+    from screen_redact.classifier import Ettin2DClassifier
+
+    clf = Ettin2DClassifier.__new__(Ettin2DClassifier)
+    clf.threshold = 0.55
+    clf.threshold_keep = 0.47
+    clf._pane_cache = OrderedDict()
+    clf._active_line_keys = set()
+    clf.last_panes_run = 0
+    clf.last_panes_cached = 0
+
+    calls = [0]
+
+    def fake_predict(sub_lines, screen_w, screen_h):
+        calls[0] += 1
+        # Flag only the last line ("API_TOKEN=secret123456") using a minimal mock EncodedScreen.
+        import numpy as np
+
+        from screen_redact.encoding import EncodedScreen
+
+        idx = next(i for i, ln in enumerate(sub_lines) if "secret123456" in ln.text)
+        enc = EncodedScreen(
+            input_ids=[1],
+            bboxes=[(0, 0, 10, 10, 10, 10)],
+            line_indices=[idx],
+            char_spans=[(10, 22)],
+        )
+        return enc, np.array([0.99], dtype=np.float32)
+
+    clf.predict_probs = fake_predict
+
+    # Frame 1: includes a 1-char video/cursor blob at line 0 above the real lines
+    frame1 = [
+        OcrLine(Region(100, 80, 14, 14), "o", 0.80),
+        OcrLine(Region(1600, 200, 300, 20), "export CUDA_VISIBLE_DEVICES=0", 0.99),
+        OcrLine(Region(1600, 230, 340, 20), "API_TOKEN=secret123456", 0.99),
+    ]
+    spans1 = clf.classify_panes(frame1, 2560, 1440)
+    assert len(spans1) == 1
+    assert frame1[spans1[0].line_index].text[spans1[0].start : spans1[0].end] == "secret123456"
+    assert calls[0] == 1
+
+    # Frame 2: 1-char blob disappears -> MUST hit pane cache AND still map to line 1 (NOT IndexError or shift!)
+    frame2 = [
+        OcrLine(Region(1600, 200, 300, 20), "export CUDA_VISIBLE_DEVICES=0", 0.99),
+        OcrLine(Region(1600, 230, 340, 20), "API_TOKEN=secret123456", 0.99),
+    ]
+    spans2 = clf.classify_panes(frame2, 2560, 1440)
+    assert calls[0] == 1  # verified cache hit!
+    assert len(spans2) == 1
+    assert frame2[spans2[0].line_index].text[spans2[0].start : spans2[0].end] == "secret123456"
+
+
+def test_recognizer_spatial_pos_cache_tolerates_2px_jitter_but_invalidates_on_pixel_change():
+    import numpy as np
+
+    from screen_redact.rec import Recognizer, _CachedReading
+
+    rec = Recognizer.__new__(Recognizer)
+    rec.noise_tol = 8
+    rec.reset()
+
+    frame = np.full((200, 400, 3), 20, dtype=np.uint8)
+    frame[50:70, 60:180] = 220
+    orig_rect = Region(60, 50, 120, 20)
+    orig_crop = np.ascontiguousarray(orig_rect.crop(frame))
+    rd = _CachedReading("hello world", 0.99, ())
+    rec._put_pos_cache(orig_rect.xywh(), orig_crop, rd)
+
+    # 2px position + 10px width detector jitter (e.g. 1280x720 motion mode) on identical screen pixels
+    jittered = Region(62, 51, 110, 20)
+    hit = rec._lookup_pos_cache(frame, jittered, jittered.crop(frame), 400, 200)
+    assert hit is not None
+    assert hit[0] == orig_rect
+    assert hit[1].text == "hello world"
+
+    # Change pixels inside orig_rect -> MUST invalidate and return None (never stale!)
+    changed = frame.copy()
+    changed[55:65, 90:100] = 10
+    miss = rec._lookup_pos_cache(changed, jittered, jittered.crop(changed), 400, 200)
+    assert miss is None
 
 
 def test_propagate_flagged_spans_catches_left_and_right_duplicates_with_ocr_confusables():
@@ -18,7 +145,18 @@ def test_propagate_flagged_spans_catches_left_and_right_duplicates_with_ocr_conf
     assert flagged_lines == {0, 1}
     dup = next(sp for sp in propagated if sp.line_index == 0)
     assert dup.source == "propagated"
+    assert dup.score == 0.89
     assert lines[0].text[dup.start : dup.end] == "0be290d4a39b4d468d724b8d29ae06c1"
+
+
+def test_propagate_never_amplifies_plain_lowercase_word():
+    lines = [
+        OcrLine(Region(10, 10, 80, 20), "cleanly", 0.78),
+        OcrLine(Region(10, 40, 400, 20), "Tests pass cleanly on CI.", 0.99),
+    ]
+    initial = [TextSpan(0, 0, 7, "ettin2d", 0.80)]
+    propagated = propagate_flagged_spans(lines, initial)
+    assert len(propagated) == 1
 
 
 def test_propagate_ignores_short_tokens_and_punctuation():

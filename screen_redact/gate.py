@@ -148,6 +148,7 @@ class Gate:
         self.expired = 0
         self.peak_slots = 0
         self._in_flight = 0
+        self._in_flight_start_ns = 0
         self.last_error_type = ""
         self._ended = False
         self._cancel = False
@@ -157,7 +158,7 @@ class Gate:
             target=self._worker, args=(prepare,), name="screen-redact-worker", daemon=True
         )
         self._thread.start()
-        if prepare is not None and (not self._started.wait(30) or not self._usable):
+        if prepare is not None and (not self._started.wait(120) or not self._usable):
             self.close()
             raise RuntimeError("Analyzer preparation failed before capture")
 
@@ -166,6 +167,14 @@ class Gate:
         """Number of distinct unanalyzed/in-flight frames currently queued for the worker."""
         with self._cv:
             return len(self._work) + self._in_flight
+
+    @property
+    def in_flight_ms(self) -> float:
+        """Elapsed milliseconds of the currently running analyzer job (0.0 if idle)."""
+        with self._cv:
+            if not self._in_flight or self._in_flight_start_ns <= 0:
+                return 0.0
+            return (perf_counter_ns() - self._in_flight_start_ns) / 1_000_000.0
 
     def submit(self, pixels: bytes | None, captured_ns: int | None = None):
         """A missing or malformed image gets a black slot. A full queue stops input."""
@@ -232,6 +241,7 @@ class Gate:
                     self.expired += 1
                     continue
                 self._in_flight = 1
+                self._in_flight_start_ns = start
             err_type = ""
             analysis_obj = None
             try:
@@ -260,6 +270,7 @@ class Gate:
                 err_type = type(exc).__name__
             with self._cv:
                 self._in_flight = 0
+                self._in_flight_start_ns = 0
                 if self._cancel:
                     return
                 job.result, job.boxes, job.failure = output, boxes, error
@@ -351,6 +362,7 @@ class Gate:
                             cost = job.cost
                         except Exception as exc:  # noqa: BLE001 — fail closed to black
                             self.last_error_type = type(exc).__name__
+                            job.failure = "scan_error"
                             status = "scan_error"
                 elif job.result is None:
                     status = "scan_error"

@@ -14,7 +14,7 @@ import numpy as np
 
 from .types import OcrLine, TextSpan
 
-DEFAULT_BUCKETS = (256, 512, 1024, 2048)
+DEFAULT_BUCKETS = (128, 192, 256, 384, 512, 640, 768, 1024)
 
 # Delimiters that boundary-expansion must never cross (so `API_KEY=secret` masks `secret`, not `API_KEY=`).
 _STOP_CHARS = frozenset(" \t\r\n=:;,()[]{}<>\"'`|")
@@ -120,11 +120,22 @@ def encode_screen_lines(
     line_indices: list[int] = []
     char_spans: list[tuple[int, int]] = []
 
+    non_empty = [(idx, ln) for idx, ln in enumerate(lines) if ln.text]
+    if not non_empty:
+        return EncodedScreen(
+            input_ids=input_ids,
+            bboxes=bboxes,
+            line_indices=line_indices,
+            char_spans=char_spans,
+        )
+
+    texts = [ln.text for _, ln in non_empty]
+    if hasattr(fast, "encode_batch"):
+        encs = fast.encode_batch(texts, add_special_tokens=False)
+    else:
+        encs = [fast.encode(t, add_special_tokens=False) for t in texts]
     non_empty_seen = False
-    for line_idx, line in enumerate(lines):
-        if not line.text:
-            continue
-        enc = fast.encode(line.text, add_special_tokens=False)
+    for (line_idx, line), enc in zip(non_empty, encs, strict=True):
         if not enc.ids:
             continue
 

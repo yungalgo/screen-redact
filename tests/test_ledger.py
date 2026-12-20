@@ -212,3 +212,36 @@ def test_ledger_confirms_scrolling_medium_score_secret_and_stabilizes_static_jit
     r_later = ledger.resolve(a_later)
     assert len(r_later) == 1 and r_later[0].source == "ledger"
 
+
+def test_ledger_never_tags_maccy_shortcut_glyphs_as_retro_prefix_and_keeps_static_tail():
+    ledger = SessionLedger(thr_lock=0.55, thr_soft=0.30)
+    # Earlier frame has Maccy right-edge shortcut glyph '⌘1' at same Y/X area as a later secret.
+    f1 = FrameAnalysis(
+        1, 2560, 1440,
+        (OcrLine(Region(1800, 300, 36, 20), "⌘1", 0.98),),
+        (),
+        dirty_tiles=1,
+        stats={},
+    )
+    f2 = FrameAnalysis(
+        2, 2560, 1440,
+        (OcrLine(Region(1795, 300, 280, 20), "sk-proj-secret123456", 0.99),),
+        (TextSpan(0, 0, 20, "floor:secret_prefix", 1.0),),
+        dirty_tiles=1,
+        stats={},
+    )
+    ledger.record(f1)
+    ledger.record(f2)
+    assert ledger.resolve(f1) == []
+
+    # Static tail with medium-confidence (0.42) secret MUST confirm immediately when screen stops!
+    f3 = FrameAnalysis(
+        3, 2560, 1440,
+        (OcrLine(Region(100, 400, 260, 20), "742 Evergreen Terrace", 0.99),),
+        (TextSpan(0, 0, 21, "ettin2d", 0.42),),
+        dirty_tiles=16,
+        stats={},
+    )
+    ledger.record(f3)
+    assert len(ledger.resolve(f3)) == 1
+

@@ -108,11 +108,13 @@ def export_checkpoint(
         dynamo=True,
         external_data=False,
     )
-    # Keep IR version <= 10 so older ONNX Runtime releases (e.g., 1.20.2) load cleanly.
+    # Strip PyTorch 2.6 dynamo SplitToSequence/SequenceAt/CastLike CPU fallbacks and clamp IR <= 10.
+    from scripts.optimize_onnx import remove_cpu_fallbacks
+
     exported_proto = onnx.load(str(fp32_path))
-    if exported_proto.ir_version > 10:
-        exported_proto.ir_version = 10
-        onnx.save(exported_proto, str(fp32_path))
+    exported_proto, cleanup_stats = remove_cpu_fallbacks(exported_proto)
+    print(f"ONNX graph cleanup: {cleanup_stats}")
+    onnx.save(exported_proto, str(fp32_path))
     onnx.checker.check_model(str(fp32_path))
 
     # Verify numerical parity and finiteness across all runtime bucket lengths.

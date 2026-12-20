@@ -45,8 +45,7 @@ def propagate_flagged_spans(
     if not spans or len(lines) <= 1:
         return list(spans)
 
-    folded_needles: list[tuple[str, int]] = []
-    seen_needles: set[str] = set()
+    needle_info: dict[str, tuple[int, float]] = {}
     for sp in spans:
         if not (0 <= sp.line_index < len(lines)):
             continue
@@ -56,12 +55,16 @@ def propagate_flagged_spans(
         # Require at least some alphanumeric content so pure punctuation bars never propagate.
         if sum(ch.isalnum() for ch in raw) < 4:
             continue
+        # Never propagate a single plain lowercase dictionary word from a neural hit (e.g. "cleanly")
+        # unless explicitly on the user's blocklist.
+        if sp.source != "blocklist" and raw.isalpha() and raw.islower():
+            continue
         key = _ocr_fold(raw)
-        if key not in seen_needles:
-            seen_needles.add(key)
-            folded_needles.append((key, len(raw)))
+        prev = needle_info.get(key)
+        if prev is None or sp.score > prev[1]:
+            needle_info[key] = (len(raw), sp.score)
 
-    if not folded_needles:
+    if not needle_info:
         return list(spans)
 
     existing_by_line: dict[int, list[tuple[int, int]]] = {}
@@ -74,7 +77,7 @@ def propagate_flagged_spans(
             continue
         haystack = _ocr_fold(ln.text)
         covered = existing_by_line.get(li, ())
-        for needle, raw_len in folded_needles:
+        for needle, (raw_len, src_score) in needle_info.items():
             pos = 0
             while True:
                 idx = haystack.find(needle, pos)
@@ -82,9 +85,41 @@ def propagate_flagged_spans(
                     break
                 end = idx + raw_len
                 if not any(s <= idx and e >= end for s, e in covered):
-                    out.append(TextSpan(li, idx, end, "propagated", 1.0))
+                    out.append(TextSpan(li, idx, end, "propagated", src_score))
                 pos = idx + raw_len
     return out
+
+
+def _clamp_box_against_neighbors(
+    box: Box,
+    line_index: int,
+    lines: Sequence[OcrLine],
+    flagged_lines: set[int],
+    height: int,
+) -> Box:
+    """Prevent a flagged line's mask from bleeding vertically onto adjacent clean lines above/below."""
+    x, y0, w, h = box
+    x1 = x + w
+    y1 = y0 + h
+    src = lines[line_index].region
+
+    for idx, nb in enumerate(lines):
+        if idx == line_index or idx in flagged_lines:
+            continue
+        nr = nb.region
+        # Check horizontal overlap with this mask box
+        if nr.right <= x + 2 or nr.x >= x1 - 2:
+            continue
+        # Clean neighbor strictly above this line
+        if nr.cy < src.cy and nr.bottom <= src.bottom - 4 and y0 < nr.bottom:
+            y0 = max(y0, min(src.bottom - 8, nr.bottom))
+        # Clean neighbor strictly below this line
+        elif nr.cy > src.cy and nr.y >= src.y + 4 and y1 > nr.y:
+            y1 = min(y1, max(src.y + 8, nr.y))
+
+    y0 = max(0, min(height - 1, y0))
+    y1 = max(y0 + 1, min(height, y1))
+    return (x, y0, w, y1 - y0)
 
 
 def spans_to_masks(
@@ -97,19 +132,27 @@ def spans_to_masks(
     unreadable_min_chars: int = 8,
 ) -> Masks:
     """Convert flagged TextSpans + multi-char unreadable OCR lines into clean merged pixel Masks."""
-    raw_boxes: list[Box] = []
+    flagged_lines = {sp.line_index for sp in spans if 0 <= sp.line_index < len(lines)}
+    for idx, ln in enumerate(lines):
+        if len(ln.text) >= unreadable_min_chars and ln.confidence < unreadable_conf:
+            flagged_lines.add(idx)
 
+    raw_boxes: list[Box] = []
     for sp in spans:
         if 0 <= sp.line_index < len(lines):
+            box = span_to_box(lines[sp.line_index], sp.start, sp.end, width, height)
             raw_boxes.append(
-                span_to_box(lines[sp.line_index], sp.start, sp.end, width, height)
+                _clamp_box_against_neighbors(box, sp.line_index, lines, flagged_lines, height)
             )
 
     # Fail closed on genuine multi-character text that OCR couldn't read reliably,
     # while ignoring 1-3 char UI icon/glyph artifacts that cause visual flicker.
-    for ln in lines:
+    for idx, ln in enumerate(lines):
         if len(ln.text) >= unreadable_min_chars and ln.confidence < unreadable_conf:
-            raw_boxes.append(span_to_box(ln, 0, len(ln.text), width, height))
+            box = span_to_box(ln, 0, len(ln.text), width, height)
+            raw_boxes.append(
+                _clamp_box_against_neighbors(box, idx, lines, flagged_lines, height)
+            )
 
     if not raw_boxes:
         return Masks(())
@@ -153,10 +196,12 @@ class ScreenRedactor:
             self.classifier = None
 
         self.blocklist = load_blocklist(blocklist_path)
-        cls_thr = self.classifier.threshold if self.classifier is not None else 0.35
+        cls_thr = self.classifier.threshold if self.classifier is not None else 0.30
         self.ledger = SessionLedger(
-            thr_lock=max(0.60, cls_thr + 0.25),
-            thr_soft=min(0.35, cls_thr),
+            thr_lock=max(0.88, cls_thr + 0.25),
+            thr_soft=cls_thr,
+            lookahead_window_frames=180,
+            bridge_radius=2,
         )
         self._frame_seq = 0
         self._hold_frames = max(0, int(hold_frames))
@@ -246,6 +291,20 @@ class ScreenRedactor:
         if secret_ink.any():
             raise RuntimeError("Warm-up failed synthetic secret redaction check")
 
+        # Also exercise the full 2560x1440 path (1600x928 det + multi-bucket rec + classifier +
+        # ledger) so OS/GPU allocators are hot before Frame 0 arrives under tight <50ms buffers.
+        full_warm = np.full((1440, 2560, 3), 24, np.uint8)
+        cv2.putText(
+            full_warm,
+            "WARMUP_CHECK user@example.invalid PORT=8080",
+            (80, 120),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            1.0,
+            (235, 235, 235),
+            2,
+            cv2.LINE_AA,
+        )
+        self.resolve_frame(self.analyze_frame(full_warm))
         self.reset()
 
     def scan_lines(self, frame: np.ndarray) -> tuple[list[OcrLine], list[TextSpan]]:
@@ -295,10 +354,11 @@ class ScreenRedactor:
         height, width = frame.shape[:2]
         ordered, spans = self.scan_lines(frame)
 
-        # Fail closed if the detector found substantial text (>= 5 lines) yet OCR couldn't
-        # read a single line reliably; allow empty wallpapers/photos with 0 detected text.
+        # Fail closed if the detector found substantial text (>= 5 real text-line regions) yet
+        # OCR couldn't read a single line reliably; allow empty wallpapers or blank loading screens
+        # that only have tiny toolbar/cursor icon blobs.
         if (
-            len(ordered) >= 5
+            sum(1 for ln in ordered if ln.region.w >= 48) >= 5
             and not any(ln.text and ln.confidence > 0.5 for ln in ordered)
             and cv2.norm(frame, np.broadcast_to(frame[0, 0], frame.shape), cv2.NORM_INF) != 0
         ):
@@ -336,7 +396,7 @@ class ScreenRedactor:
         ordered, spans = self.scan_lines(frame)
 
         if (
-            len(ordered) >= 5
+            sum(1 for ln in ordered if ln.region.w >= 48) >= 5
             and not any(ln.text and ln.confidence > 0.5 for ln in ordered)
             and cv2.norm(frame, np.broadcast_to(frame[0, 0], frame.shape), cv2.NORM_INF) != 0
         ):

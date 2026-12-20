@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -10,9 +11,11 @@ import subprocess
 import sys
 import time
 from collections import Counter
+from contextlib import suppress
 from pathlib import Path
 from queue import SimpleQueue
 from threading import Event, Thread
+from typing import Self
 
 import cv2
 import numpy as np
@@ -21,8 +24,31 @@ from .debug_hud import render_debug_overlay
 from .gate import Gate, Output
 from .pipeline import ScreenRedactor
 from .publish import HEIGHT, WIDTH, Publisher
+from .trt import GpuClockLock
 
-FPS = 30
+FPS = 60
+
+
+class WinTimerResolution:
+    """Request 1ms Windows multimedia timer precision during live 60 FPS streaming."""
+
+    def __init__(self, period_ms: int = 1) -> None:
+        self._period_ms = period_ms
+        self._active = False
+
+    def __enter__(self) -> Self:
+        if sys.platform != "win32":
+            return self
+        with suppress(OSError, AttributeError):
+            if ctypes.windll.winmm.timeBeginPeriod(self._period_ms) == 0:
+                self._active = True
+        return self
+
+    def __exit__(self, *_) -> None:
+        if self._active:
+            with suppress(OSError, AttributeError):
+                ctypes.windll.winmm.timeEndPeriod(self._period_ms)
+            self._active = False
 
 
 def load_delay_ms() -> int:
@@ -88,16 +114,19 @@ def stream_dshow(
     *,
     capture_fps: int = 60,
     noise_tol: int = 12,
-    max_pending: int = 2,
+    max_pending: int | None = None,
     debug_overlay: bool = False,
 ):
     """Capture via OpenCV CAP_DSHOW with noise-tolerant dedup & fail-closed movement backpressure.
 
     When heavy scrolling/dragging produces distinct frames faster than full-screen GPU scanning,
     holding the last already-checked frame while `gate.pending_work >= max_pending` smoothly
-    adapts frame rate (e.g. 30 -> 15-20 fps during rapid motion) instead of overflowing the
-    buffer and flashing solid black. Zero unchecked pixels can ever pass Gate.
+    adapts frame rate instead of overflowing the buffer and flashing solid black. Under tight
+    sub-150ms buffers, `max_pending=1` prevents queuing two heavy frames past the deadline
+    while keeping full 60 FPS whenever per-frame analysis stays under 16.7ms.
     """
+    adaptive_pending = max_pending is None
+    fixed_pending = 2 if max_pending is None else max_pending
     stopping = Event()
     errors: SimpleQueue[str] = SimpleQueue()
     counts: Counter[str] = Counter()
@@ -106,18 +135,22 @@ def stream_dshow(
     mask_fill = _parse_rgb_to_bgr("SCREEN_REDACT_MASK_RGB", (34, 30, 26))
     mask_border = _parse_rgb_to_bgr("SCREEN_REDACT_MASK_BORDER_RGB", (80, 72, 64))
 
-    with Gate(
-        scanner.analyze_frame,
-        width=WIDTH,
-        height=HEIGHT,
-        delay_ms=delay_ms,
-        fps=FPS,
-        input_timeout=5,
-        prepare=scanner.warm,
-        resolve=scanner.resolve_frame,
-        mask_fill=mask_fill,
-        mask_border=mask_border,
-    ) as gate:
+    with (
+        WinTimerResolution(1),
+        GpuClockLock(),
+        Gate(
+            scanner.analyze_frame,
+            width=WIDTH,
+            height=HEIGHT,
+            delay_ms=delay_ms,
+            fps=FPS,
+            input_timeout=5,
+            prepare=scanner.warm,
+            resolve=scanner.resolve_frame,
+            mask_fill=mask_fill,
+            mask_border=mask_border,
+        ) as gate,
+    ):
         cap = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
         if not cap.isOpened():
             raise RuntimeError("Could not open DirectShow capture device")
@@ -127,7 +160,10 @@ def stream_dshow(
 
         def capture():
             period = 1.0 / FPS
-            next_due = 0.0
+            min_dt = 0.005 if capture_fps <= FPS else max(0.005, period - 0.004)
+            last_cap = 0.0
+            fast_motion_streak = 0
+            static_streak = 0
             prev_frame = None
             prev_bytes = None
             try:
@@ -136,30 +172,63 @@ def stream_dshow(
                     if not ok or frame is None:
                         raise EOFError("Capture device stopped delivering frames")
                     now = time.monotonic()
-                    if next_due == 0.0:
-                        next_due = now
-                    elif now < next_due:
+                    if last_cap > 0.0 and (now - last_cap) < min_dt:
                         continue
-                    next_due = max(next_due + period, now)
+                    last_cap = now
+                    if adaptive_pending:
+                        st = scanner.last_stats
+                        last_ms = (
+                            float(st.get("det_ms", 0.0))
+                            + float(st.get("rec_ms", 0.0))
+                            + float(st.get("cls_ms", 0.0))
+                        )
+                        if last_ms >= 16.0:
+                            fast_motion_streak = 0
+                        # Only pipeline depth=2 during verified sustained fast motion (60 FPS video),
+                        # NEVER on a cold scene switch right after static dedup (prevents piling
+                        # two cold switches past a tight <50ms deadline!).
+                        cur_max_pending = (
+                            2
+                            if (
+                                fast_motion_streak >= 6
+                                and last_ms < 12.0
+                                and 7.0 <= gate.in_flight_ms <= 11.5
+                                and delay_ms >= 48
+                            )
+                            else 1
+                        )
+                    else:
+                        cur_max_pending = fixed_pending
                     if frame.shape != (HEIGHT, WIDTH, 3) or frame.dtype != "uint8":
                         prev_frame = None
                         prev_bytes = None
+                        fast_motion_streak = 0
+                        static_streak = 0
                         gate.submit(None)
                     elif (
                         prev_frame is not None
                         and cv2.norm(frame, prev_frame, cv2.NORM_INF) <= noise_tol
                     ):
                         capture_stats["static_dedup"] += 1
+                        static_streak += 1
+                        if static_streak >= 3:
+                            fast_motion_streak = 0
                         gate.submit(prev_bytes)
-                    elif prev_bytes is not None and gate.pending_work >= max_pending:
+                    elif prev_bytes is not None and gate.pending_work >= cur_max_pending:
                         # Worker already has a distinct frame queued; hold last verified frame
                         # for 1 tick instead of flooding the queue past the hard deadline.
                         capture_stats["held_repeat"] += 1
+                        static_streak = 0
                         gate.submit(prev_bytes)
                     else:
-                        prev_frame = frame.copy()
                         prev_bytes = frame.tobytes()
+                        prev_frame = np.frombuffer(prev_bytes, np.uint8).reshape(
+                            HEIGHT, WIDTH, 3
+                        )
                         capture_stats["submitted_new"] += 1
+                        static_streak = 0
+                        if adaptive_pending and last_ms < 16.0:
+                            fast_motion_streak += 1
                         gate.submit(prev_bytes)
             except Exception as exc:  # noqa: BLE001 — surface capture failure type and black out
                 errors.put(type(exc).__name__)
@@ -260,7 +329,8 @@ def main():
     )
 
     if args.check:
-        scanner.warm()
+        with GpuClockLock():
+            scanner.warm()
         mode = "Ettin2D + floor" if scanner.classifier is not None else "floor-only"
         print(f"Model and synthetic redaction check passed ({mode}). Capture is off.")
         return

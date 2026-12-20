@@ -1,4 +1,6 @@
-"""Add TopK(1) and FP16 static-shape specialization to en_PP-OCRv5_rec_mobile.onnx."""
+"""Add TopK(1) and FP16 static-shape specialization to en_PP-OCRv5_rec_mobile.onnx,
+and GPU uint8 NHWC->NCHW normalization + static-shape specialization to ch_PP-OCRv5_det_mobile.onnx.
+"""
 
 from __future__ import annotations
 
@@ -22,7 +24,15 @@ def schema():
         "Node": [
             ("input", 1, "*STRING"),
             ("output", 2, "*STRING"),
+            ("name", 3, "STRING"),
             ("op_type", 4, "STRING"),
+            ("attribute", 5, "*Attribute"),
+        ],
+        "Attribute": [
+            ("name", 1, "STRING"),
+            ("i", 3, "INT64"),
+            ("ints", 8, "*INT64"),
+            ("type", 20, "INT32"),
         ],
         "Initializer": [
             ("dims", 1, "*INT64"),
@@ -54,6 +64,127 @@ def schema():
     pool = descriptor_pool.DescriptorPool()
     pool.Add(f)
     return message_factory.GetMessageClass(pool.FindMessageTypeByName("Model"))
+
+
+def specialize_u8_dynamic(
+    data: bytes,
+    *,
+    in_name: str = "sr_bgr_u8",
+    height: int | None = None,
+) -> bytes:
+    """Rewrite an NCHW FP32 image model to accept dynamic uint8 NHWC `(batch, H, W, 3)`.
+
+    Normalizes `(uint8 / 127.5) - 1.0` and transposes NHWC->NCHW directly on GPU inside
+    TensorRT FP16, eliminating CPU `blobFromImage` / `cv2.LUT` + 4x PCIe upload overhead.
+    """
+    model = schema().FromString(data)
+    graph = model.graph
+    (entry,) = graph.input
+    orig_in = entry.name
+    entry.name = in_name
+    entry.type.tensor.elem_type = 2  # TensorProto.UINT8
+    dims = entry.type.tensor.shape.dim
+    if len(dims) != 4:
+        raise ValueError("Unexpected image model input rank")
+
+    for d in dims:
+        d.ClearField("size")
+        d.ClearField("param")
+    dims[0].param = "batch"
+    if height is not None:
+        dims[1].size = height
+    else:
+        dims[1].param = "height"
+    dims[2].param = "width"
+    dims[3].size = 3
+
+    graph.initializer.add(name="sr_u8_scale", dims=[1], data_type=1, values=[1.0 / 127.5])
+    graph.initializer.add(name="sr_u8_bias", dims=[1], data_type=1, values=[-1.0])
+
+    existing_raw = [n.SerializeToString() for n in graph.node]
+    del graph.node[:]
+
+    n_cast = graph.node.add(
+        op_type="Cast", name="sr_u8_cast", input=[in_name], output=["sr_u8_f32"]
+    )
+    n_cast.attribute.add(name="to", i=1, type=2)
+
+    n_tr = graph.node.add(
+        op_type="Transpose", name="sr_nhwc_nchw", input=["sr_u8_f32"], output=["sr_nchw"]
+    )
+    n_tr.attribute.add(name="perm", ints=[0, 3, 1, 2], type=7)
+
+    graph.node.add(
+        op_type="Mul",
+        name="sr_scale",
+        input=["sr_nchw", "sr_u8_scale"],
+        output=["sr_scaled"],
+    )
+    graph.node.add(
+        op_type="Add",
+        name="sr_shift",
+        input=["sr_scaled", "sr_u8_bias"],
+        output=[orig_in],
+    )
+
+    for raw_n in existing_raw:
+        graph.node.add().ParseFromString(raw_n)
+
+    return model.SerializeToString()
+
+
+def specialize_det_u8(data: bytes, batch: int, height: int, width: int) -> bytes:
+    """Fix detector input to uint8 (batch, height, width, 3) and normalize on GPU.
+
+    Eliminates CPU `cv2.dnn.blobFromImage` (8+ ms at 1600x928) and cuts PCIe upload 4x
+    while keeping all detector weights and activations in exact FP32.
+    """
+    model = schema().FromString(data)
+    graph = model.graph
+    (entry,) = graph.input
+    orig_in = entry.name
+    entry.name = "sr_bgr_u8"
+    entry.type.tensor.elem_type = 2  # TensorProto.UINT8
+    dims = entry.type.tensor.shape.dim
+    if len(dims) != 4:
+        raise ValueError("Unexpected detector input rank")
+    for d, n in zip(dims, [batch, height, width, 3], strict=True):
+        d.ClearField("param")
+        d.size = n
+
+    graph.initializer.add(name="sr_det_scale", dims=[1], data_type=1, values=[1.0 / 127.5])
+    graph.initializer.add(name="sr_det_bias", dims=[1], data_type=1, values=[-1.0])
+
+    existing_raw = [n.SerializeToString() for n in graph.node]
+    del graph.node[:]
+
+    n_cast = graph.node.add(
+        op_type="Cast", name="sr_u8_cast", input=["sr_bgr_u8"], output=["sr_u8_f32"]
+    )
+    n_cast.attribute.add(name="to", i=1, type=2)
+
+    n_tr = graph.node.add(
+        op_type="Transpose", name="sr_nhwc_nchw", input=["sr_u8_f32"], output=["sr_nchw"]
+    )
+    n_tr.attribute.add(name="perm", ints=[0, 3, 1, 2], type=7)
+
+    graph.node.add(
+        op_type="Mul",
+        name="sr_scale",
+        input=["sr_nchw", "sr_det_scale"],
+        output=["sr_scaled"],
+    )
+    graph.node.add(
+        op_type="Add",
+        name="sr_shift",
+        input=["sr_scaled", "sr_det_bias"],
+        output=[orig_in],
+    )
+
+    for raw_n in existing_raw:
+        graph.node.add().ParseFromString(raw_n)
+
+    return model.SerializeToString()
 
 
 def compact(data: bytes) -> tuple[bytes, int]:

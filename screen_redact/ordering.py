@@ -213,30 +213,35 @@ def split_spatial_panes(
     screen_w: int,
     screen_h: int,
     *,
-    max_chars_per_pane: int = 2200,
+    max_chars_per_pane: int = 2000,
 ) -> list[list[int]]:
-    """Partition XY-cut ordered lines into independent spatial panes/chunks (each <= ~900 tokens).
+    """Partition XY-cut ordered lines into independent spatial panes/chunks (each <= ~700 tokens).
 
-    Keeps left/right split panes independent so:
-      1. Transformer inference runs in fast L=512/1024 buckets (~3-6 ms) instead of quadratic L=2048 (~20-45 ms).
-      2. An unchanged pane hits its exact pane cache in 0.00 ms when the other pane animates/types.
-      3. A blinking cursor in one pane cannot shift token scores in the other pane.
+    Keeps left/right split panes and the top OS menu bar independent so:
+      1. Transformer inference stays in fast L=256..768 buckets (3-8ms), never hitting quadratic L=1536/2048.
+      2. An unchanged app pane hits its exact pane cache in 0.00 ms when the OS menu bar clock/CPU%
+         ticks or when an adjacent pane animates/types.
+      3. A blinking cursor or live widget in one pane cannot shift token scores in another pane.
     """
     n = len(ordered_lines)
     if n == 0:
         return []
 
-    # First detect natural pane jumps in XY-cut order (where reading order leaps back up to top of a new column!)
-    # or major horizontal leaps across screen halves.
+    menu_bar_y = max(32, min(40, int(screen_h * 0.03)))
     groups: list[list[int]] = [[0]]
     for i in range(1, n):
         prev = ordered_lines[i - 1].region
         cur = ordered_lines[i].region
+        # Separate top OS menu bar (y <= menu_bar_y) from application content below it
+        left_menu_bar = prev.bottom <= menu_bar_y and cur.y > menu_bar_y - 4
         # Jumping upwards by > 18% of screen height means XY-cut moved from bottom of left pane to top of right pane!
         jumped_up = (prev.y - cur.y) > max(120, int(screen_h * 0.18))
-        # Also split away thin top menu bar into its own small header or attach cleanly
         cur_chars = sum(len(ordered_lines[j].text) + 1 for j in groups[-1])
-        if jumped_up or (cur_chars + len(ordered_lines[i].text) > max_chars_per_pane and len(groups[-1]) >= 4):
+        if (
+            left_menu_bar
+            or jumped_up
+            or (cur_chars + len(ordered_lines[i].text) > max_chars_per_pane and len(groups[-1]) >= 4)
+        ):
             groups.append([i])
         else:
             groups[-1].append(i)

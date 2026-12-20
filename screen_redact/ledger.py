@@ -30,6 +30,7 @@ from .types import Box, OcrLine, Region, TextSpan
 _OCR_FOLD_TABLE = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
 _CURSOR_CHARS = "|│▌█▏▎▍▋▊▉_"
 _PREFIX_DELIMS = " \t:=,;()[]{}<>\"'`→>"
+_SHORTCUT_GLYPHS = frozenset("⌘⌥⌃⇧⎋⇥↩⌫")
 
 
 def ocr_fold(text: str) -> str:
@@ -104,6 +105,7 @@ class SessionLedger:
         self._retro_targets: deque[_RetroTarget] = deque(maxlen=max_retro_targets)
         self._confirmed_frame_boxes: deque[tuple[int, tuple[Box, ...]]] = deque(maxlen=160)
         self._last_released_boxes: tuple[Box, ...] = ()
+        self._latest_seq: int = 0
 
     def reset(self):
         with self._lock:
@@ -112,6 +114,7 @@ class SessionLedger:
             self._retro_targets.clear()
             self._confirmed_frame_boxes.clear()
             self._last_released_boxes = ()
+            self._latest_seq = 0
 
     @property
     def confirmed_count(self) -> int:
@@ -153,6 +156,7 @@ class SessionLedger:
         """Ingest a newly analyzed frame into the session ledger (called immediately in worker)."""
         with self._lock:
             seq = analysis.frame_seq
+            self._latest_seq = max(self._latest_seq, seq)
             frame_boxes: list[Box] = []
             for sp in analysis.spans:
                 if not (0 <= sp.line_index < len(analysis.ordered)):
@@ -173,8 +177,6 @@ class SessionLedger:
                     if len(seen) > 16:
                         seen.intersection_update({s for s in seen if s >= cutoff})
                     if sum(1 for s in seen if s >= cutoff) >= 2:
-                        # Only promote >= 0.45 multi-frame hits into global session-wide ledger;
-                        # softer 0.25..0.44 multi-frame hits still mask locally on their own line.
                         self._add_confirmed_locked(
                             raw,
                             ln,
@@ -215,6 +217,8 @@ class SessionLedger:
                 for rt in self._retro_targets
                 if 0 < (rt.seq - analysis.frame_seq) <= self.lookahead_window_frames
             ]
+            # True when no newer distinct frame arrived during the buffer (screen is static-deduped)
+            is_static_tail = self._latest_seq == analysis.frame_seq
 
         lines = analysis.ordered
         final_spans: list[TextSpan] = []
@@ -229,7 +233,8 @@ class SessionLedger:
             cov.append((s, e))
             final_spans.append(TextSpan(li, s, e, source, score))
 
-        # 1. Keep authoritative spans + multi-frame-confirmed soft spans (drop 1-frame noise glitches!)
+        # 1. Keep authoritative spans + confirmed soft spans (drop 1-frame transient glitches,
+        # while never dropping static-tail hits that were deduplicated across identical frames!)
         for sp in analysis.spans:
             if not (0 <= sp.line_index < len(lines)):
                 continue
@@ -241,7 +246,11 @@ class SessionLedger:
                 _add_span(sp.line_index, sp.start, sp.end, sp.source, sp.score)
             elif sp.score >= self.thr_soft:
                 key = ocr_fold(_strip_cursor(raw))
-                if key in soft_confirmed_keys or key in confirmed_set:
+                if (
+                    (is_static_tail and ln.confidence >= 0.88)
+                    or key in soft_confirmed_keys
+                    or key in confirmed_set
+                ):
                     _add_span(sp.line_index, sp.start, sp.end, sp.source, sp.score)
 
         # 2. Enforce monotonic session-wide consistency across every line on screen!
@@ -287,10 +296,9 @@ class SessionLedger:
                     if r.right < min(tr.x, sbx) - 24 or r.x > max(tr.right, sbx + sbw) + 24:
                         continue
 
-                    matched = False
                     for st in starts:
                         cand_clean = _strip_cursor(text[st:])
-                        if not cand_clean:
+                        if not cand_clean or any(ch in _SHORTCUT_GLYPHS for ch in cand_clean):
                             continue
                         cand_folded = ocr_fold(cand_clean)
                         if (
@@ -298,17 +306,7 @@ class SessionLedger:
                             and rt.folded_full.startswith(cand_folded)
                         ):
                             _add_span(li, st, len(text), "retro_prefix", 1.0)
-                            matched = True
                             break
-                    if not matched and len(starts) == 1:
-                        # Handle 1-2 char OCR misread (e.g. '5' for 's') right at the exact typing origin
-                        cand_clean = _strip_cursor(text)
-                        if (
-                            1 <= len(cand_clean) <= 2
-                            and abs(r.x - sbx) <= 24
-                            and (rt.seq - analysis.frame_seq) <= 60
-                        ):
-                            _add_span(li, 0, len(text), "retro_prefix", 1.0)
 
         return final_spans
 
@@ -375,10 +373,10 @@ class SessionLedger:
                 px, py, pw, ph = pb
                 pr, pb_bot = px + pw, py + ph
                 if (
-                    abs(cx - px) <= 10
-                    and abs(cy - py) <= 8
-                    and abs(cr - pr) <= 14
-                    and abs(cb - pb_bot) <= 8
+                    abs(cx - px) <= 12
+                    and abs(cy - py) <= 6
+                    and abs(cr - pr) <= 20
+                    and abs(cb - pb_bot) <= 6
                 ):
                     matched = pb
                     break
@@ -387,9 +385,14 @@ class SessionLedger:
             else:
                 px, py, pw, ph = matched
                 pr, pb_bot = px + pw, py + ph
-                # Reuse exact previous box when it already covers `cur`; otherwise expand cleanly
-                # so we NEVER shrink a mask and eliminate 1-4px coordinate jitter.
-                if px <= cx and py <= cy and pr >= cr and pb_bot >= cb:
+                # Lock cleanly to previous box on tiny <=3px edge shimmer so boxes never jitter
+                # and never creep vertically onto adjacent lines; expand X if text grew (typing).
+                if (
+                    px <= cx + 3
+                    and py <= cy + 2
+                    and pr >= cr - 3
+                    and pb_bot >= cb - 2
+                ):
                     stabilized.append(matched)
                 else:
                     nx0 = max(0, min(px, cx))

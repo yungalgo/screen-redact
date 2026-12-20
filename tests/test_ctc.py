@@ -71,3 +71,10 @@ def test_merge_nearby_boxes():
     boxes = [(100, 200, 50, 20), (156, 201, 40, 19), (100, 400, 50, 20)]
     merged = merge_nearby_boxes(boxes, x_gap=12)
     assert merged == ((100, 200, 96, 20), (100, 400, 50, 20))
+
+
+def test_merge_nearby_boxes_never_merges_vertically_adjacent_rows():
+    # Two stacked lines touching slightly vertically must stay separate 1-line pills.
+    boxes = [(100, 200, 220, 20), (100, 218, 220, 20)]
+    merged = merge_nearby_boxes(boxes)
+    assert len(merged) == 2

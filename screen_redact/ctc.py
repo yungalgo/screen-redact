@@ -4,6 +4,7 @@ wide-line tile stitching, and surgical span-to-pixel mask projection.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 
 import numpy as np
@@ -40,46 +41,75 @@ def decode_ctc_with_spans(
     step_canvas_w = bucket_width / float(steps)
     px_per_canvas = rect.w / float(scaled_width)
 
+    # Vectorized run-length collapse: skips all blank/repeat timesteps in C-speed NumPy!
+    is_start = np.empty(steps, dtype=bool)
+    is_start[0] = True
+    if steps > 1:
+        is_start[1:] = indices[1:] != indices[:-1]
+    run_starts = np.flatnonzero(is_start)
+    run_ends = np.empty_like(run_starts)
+    run_ends[:-1] = run_starts[1:]
+    run_ends[-1] = steps
+    run_classes = indices[run_starts]
+    keep = run_classes != 0
+    if not np.any(keep):
+        return "", 0.0, ()
+
     chars: list[str] = []
     probs: list[float] = []
     spans: list[CharSpan] = []
+    vocab_len = len(vocab)
+    f_scaled = float(scaled_width)
+    rx = rect.x
+    rright = rect.right
 
-    t = 0
-    while t < steps:
-        cls = int(indices[t])
-        if cls == 0:
-            t += 1
-            continue
-        start_t = t
-        peak_prob = float(scores[t])
-        t += 1
-        while t < steps and int(indices[t]) == cls:
-            peak_prob = max(peak_prob, float(scores[t]))
-            t += 1
-        end_t = t
-
-        token = vocab[cls] if 0 <= cls < len(vocab) else ""
+    for st_i, en_i, cls_i in zip(
+        run_starts[keep].tolist(),
+        run_ends[keep].tolist(),
+        run_classes[keep].tolist(),
+        strict=True,
+    ):
+        token = vocab[cls_i] if 0 <= cls_i < vocab_len else ""
         if not token:
             continue
+        peak_prob = (
+            float(scores[st_i])
+            if en_i == st_i + 1
+            else float(scores[st_i:en_i].max())
+        )
 
-        # Project [start_t, end_t) from bucket canvas back to screen X coordinates.
-        c0 = max(0.0, min(float(scaled_width), start_t * step_canvas_w))
-        c1 = max(c0, min(float(scaled_width), end_t * step_canvas_w))
-        x0 = rect.x + int(c0 * px_per_canvas)
-        x1 = rect.x + int(np.ceil(c1 * px_per_canvas))
-        x0 = max(rect.x, min(rect.right - 1, x0))
-        x1 = max(x0 + 1, min(rect.right, x1))
+        # Project [st_i, en_i) from bucket canvas back to screen X coordinates.
+        c0 = st_i * step_canvas_w
+        if c0 < 0.0:
+            c0 = 0.0
+        elif c0 > f_scaled:
+            c0 = f_scaled
+        c1 = en_i * step_canvas_w
+        if c1 < c0:
+            c1 = c0
+        elif c1 > f_scaled:
+            c1 = f_scaled
+        x0 = rx + int(c0 * px_per_canvas)
+        x1 = rx + math.ceil(c1 * px_per_canvas)
+        if x0 < rx:
+            x0 = rx
+        elif x0 >= rright:
+            x0 = rright - 1
+        if x1 <= x0:
+            x1 = x0 + 1
+        elif x1 > rright:
+            x1 = rright
 
-        # Handle rare multi-character vocab entries cleanly by subdividing uniformly.
         if len(token) == 1:
             chars.append(token)
             probs.append(peak_prob)
             spans.append(CharSpan(x0, x1))
         else:
             span_w = max(1, x1 - x0)
+            tlen = len(token)
             for j, ch in enumerate(token):
-                cx0 = x0 + (j * span_w) // len(token)
-                cx1 = x0 + ((j + 1) * span_w) // len(token)
+                cx0 = x0 + (j * span_w) // tlen
+                cx1 = x0 + ((j + 1) * span_w) // tlen
                 chars.append(ch)
                 probs.append(peak_prob)
                 spans.append(CharSpan(cx0, max(cx0 + 1, cx1)))
@@ -197,12 +227,12 @@ def span_to_box(
     frame_w: int,
     frame_h: int,
     *,
-    pad_x_ratio: float = 0.55,
-    pad_y_ratio: float = 0.22,
-    min_pad_x: int = 6,
-    min_pad_y: int = 3,
+    pad_x_ratio: float = 0.28,
+    pad_y_ratio: float = 0.08,
+    min_pad_x: int = 4,
+    min_pad_y: int = 2,
 ) -> Box:
-    """Project character range [start_char, end_char) on an OcrLine to a padded pixel Box.
+    """Project character range [start_char, end_char) on an OcrLine to a snug single-line pixel Box.
 
     Falls back to covering the full OcrLine region if char_spans are unavailable
     or indices cover the whole line.
@@ -223,6 +253,10 @@ def span_to_box(
     ):
         x0 = min(sp.x0 for sp in line.char_spans[s:e]) - pad_x
         x1 = max(sp.x1 for sp in line.char_spans[s:e]) + pad_x
+        if s == 0:
+            x0 = min(x0, r.x - pad_x)
+        if e == n:
+            x1 = max(x1, r.right + pad_x)
     else:
         x0 = r.x - pad_x
         x1 = r.right + pad_x
@@ -237,8 +271,13 @@ def span_to_box(
     return (x0, y0, x1 - x0, y1 - y0)
 
 
-def merge_nearby_boxes(boxes: Sequence[Box], *, x_gap: int = 12, y_overlap_ratio: float = 0.6) -> tuple[Box, ...]:
-    """Merge overlapping or tightly adjacent boxes on the same text row to cut visual noise."""
+def merge_nearby_boxes(
+    boxes: Sequence[Box],
+    *,
+    x_gap: int = 10,
+    y_overlap_ratio: float = 0.75,
+) -> tuple[Box, ...]:
+    """Merge overlapping or tightly adjacent boxes on the SAME text row without vertical bleed."""
     if len(boxes) <= 1:
         return tuple(boxes)
 
@@ -246,6 +285,7 @@ def merge_nearby_boxes(boxes: Sequence[Box], *, x_gap: int = 12, y_overlap_ratio
     merged: list[list[int]] = []
     for x, y, w, h in ordered:
         x1, y1 = x + w, y + h
+        cy_box = y + h * 0.5
         joined = False
         for cur in reversed(merged):
             cx, cy, cw, ch = cur
@@ -255,6 +295,8 @@ def merge_nearby_boxes(boxes: Sequence[Box], *, x_gap: int = 12, y_overlap_ratio
             iy = min(y1, cy1) - max(y, cy)
             min_h = min(h, ch)
             if iy <= 0 or iy < y_overlap_ratio * min_h:
+                continue
+            if abs(cy_box - (cy + ch * 0.5)) > 0.35 * min_h:
                 continue
             if x <= cx1 + x_gap and x1 >= cx - x_gap:
                 nx0 = min(x, cx)
