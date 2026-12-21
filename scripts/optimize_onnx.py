@@ -197,6 +197,13 @@ def normalize_float_constants(model: onnx.ModelProto) -> int:
 def clamp_mask_sentinels(model: onnx.ModelProto, limit: float = 10000.0) -> int:
     """Replace extreme FP32 attention-mask sentinels (e.g., -3.4e38) with -limit for FP16 safety."""
     clamped = 0
+    # PyTorch 2.6 dynamo stores scalar `torch.finfo(float32).min` in `graph.initializer`!
+    for init in model.graph.initializer:
+        arr = numpy_helper.to_array(init)
+        if np.issubdtype(arr.dtype, np.floating) and arr.size <= 16 and np.any(np.abs(arr) > limit):
+            new_arr = np.clip(arr, -limit, limit).astype(arr.dtype)
+            init.CopyFrom(numpy_helper.from_array(new_arr, name=init.name))
+            clamped += 1
     for node in model.graph.node:
         if node.op_type != "Constant":
             continue

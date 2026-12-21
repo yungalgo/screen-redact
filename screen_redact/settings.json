@@ -1,3 +1,13 @@
 {
-  "delay_ms": 49
+  "delay_ms": 49,
+  "fps": 60,
+  "hold_last_safe_ms": 500,
+  "retroactive_typing": true,
+  "hover_lock": true,
+  "threshold": null,
+  "redact_home_paths": false,
+  "blocklist_path": "blocklist.txt",
+  "allowlist_path": "allowlist.txt",
+  "mask_fill_rgb": [26, 30, 34],
+  "mask_border_rgb": [64, 72, 80]
 }

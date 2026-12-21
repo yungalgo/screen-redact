@@ -186,8 +186,8 @@ CLEAN_PROSE_SNIPPETS: tuple[str, ...] = (
     "https://github.com/yungalgo/screen-redact",
     "https://huggingface.co/jhu-clsp/ettin-encoder-32m",
     "http://127.0.0.1:8765/health",
-    "Saved output to /Users/yungalgo/Desktop/repos/screen-redact/README.md",
-    "Hey Gabe, can you check HeroSection.tsx before we merge main?",
+    "Saved output to /Users/alex/repos/screen-redact/README.md",
+    "Hey Alex, can you check HeroSection.tsx before we merge main?",
     "Let's push the branch once ruff and pytest pass cleanly.",
 )
 

@@ -365,14 +365,14 @@ def train(args: argparse.Namespace):
 
 def main():
     parser = argparse.ArgumentParser(description="Train Ettin-32M + 2D BBox PII classifier")
-    parser.add_argument("--data", type=Path, required=True, help="Dataset v2 directory containing train/val/test.jsonl")
+    parser.add_argument("--data", type=Path, required=True, help="Dataset directory containing train/val/test.jsonl")
     parser.add_argument("--out", type=Path, required=True, help="Checkpoint output directory")
     parser.add_argument("--backbone", type=str, default=DEFAULT_BACKBONE)
     parser.add_argument("--resume", type=Path, default=None, help="Optional checkpoint dir to fine-tune from")
     parser.add_argument("--teacher", type=Path, default=None, help="Optional larger teacher checkpoint dir for knowledge distillation")
     parser.add_argument("--distill-alpha", type=float, default=0.4, help="Weight on teacher KD loss (0..1)")
     parser.add_argument("--distill-temp", type=float, default=2.0, help="Distillation temperature")
-    parser.add_argument("--extra-train", type=Path, action="append", default=[], help="Extra JSONL files (e.g. mined hard negatives or Stage A replay)")
+    parser.add_argument("--extra-train", type=Path, action="append", default=[], help="Extra JSONL files (e.g. mined hard negatives or synthetic replay)")
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--grad-accum", type=int, default=2)

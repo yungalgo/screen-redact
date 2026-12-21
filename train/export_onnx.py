@@ -23,8 +23,7 @@ def _convert_onnx_fp16(fp32_path: Path, fp16_path: Path):
     from scripts.optimize_onnx import convert_safe_fp16
 
     model = onnx.load(str(fp32_path))
-    fp16_model, stats = convert_safe_fp16(model, keep_geglu_fp32=True)
-    print(f"Safe mixed-FP16 conversion: {stats}")
+    fp16_model = convert_safe_fp16(model, keep_geglu_fp32=True)
     fp16_model.ir_version = min(fp16_model.ir_version, 10)
     onnx.save(fp16_model, str(fp16_path))
 
@@ -128,42 +127,55 @@ def export_checkpoint(
         fp16_path = out_dir / "ettin_2d_fp16.onnx"
         print(f"Converting to GeGLU-safe mixed-FP16 ONNX at {fp16_path}...")
         _convert_onnx_fp16(fp32_path, fp16_path)
-        sess16 = ort.InferenceSession(str(fp16_path), providers=["CPUExecutionProvider"])
+        avail = ort.get_available_providers()
+        fp16_providers = (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if "CUDAExecutionProvider" in avail
+            else ["CPUExecutionProvider"]
+        )
+        sess16 = ort.InferenceSession(str(fp16_path), providers=fp16_providers)
         for test_len in DEFAULT_BUCKETS:
-            active = min(test_len - 1, 600)
-            t_ids = torch.full((1, test_len), pad_id, dtype=torch.long)
-            t_ids[0, 0] = cls_id
-            t_ids[0, 1:active] = torch.arange(100, 100 + active - 1, dtype=torch.long)
-            t_ids[0, active] = sep_id
-            t_mask = torch.zeros((1, test_len), dtype=torch.long)
-            t_mask[0, : active + 1] = 1
-            t_boxes = torch.zeros((1, test_len, 6), dtype=torch.long)
-            t_boxes[0, 1:active] = torch.tensor([50, 120, 320, 140, 270, 20], dtype=torch.long)
-            with torch.no_grad():
-                pt_ref = model(t_ids, t_mask, t_boxes).numpy()
-            (ort16_out,) = sess16.run(
-                ["logits"],
-                {
-                    "input_ids": t_ids.numpy(),
-                    "attention_mask": t_mask.numpy(),
-                    "bboxes": t_boxes.numpy(),
-                },
-            )
-            if not np.isfinite(ort16_out).all():
-                raise RuntimeError(f"Mixed-FP16 ONNX produced non-finite logits at L={test_len}")
-            diff16 = float(np.max(np.abs(pt_ref[:, : active + 1] - ort16_out[:, : active + 1])))
-            print(f"Mixed-FP16 parity check (L={test_len}): max_abs_diff={diff16:.6f}")
-            if diff16 > 0.05:
-                raise RuntimeError(f"Mixed-FP16 parity failed at L={test_len}: max_diff={diff16}")
-        # Also verify batched multi-pane execution (B=4, L=512)
+            for active in sorted({min(test_len - 1, 600), max(16, test_len // 2)}):
+                t_ids = torch.full((1, test_len), pad_id, dtype=torch.long)
+                t_ids[0, 0] = cls_id
+                t_ids[0, 1:active] = torch.arange(100, 100 + active - 1, dtype=torch.long)
+                t_ids[0, active] = sep_id
+                t_mask = torch.zeros((1, test_len), dtype=torch.long)
+                t_mask[0, : active + 1] = 1
+                t_boxes = torch.zeros((1, test_len, 6), dtype=torch.long)
+                t_boxes[0, 1:active] = torch.tensor([50, 120, 320, 140, 270, 20], dtype=torch.long)
+                with torch.no_grad():
+                    pt_ref = model(t_ids, t_mask, t_boxes).numpy()
+                (ort16_out,) = sess16.run(
+                    ["logits"],
+                    {
+                        "input_ids": t_ids.numpy(),
+                        "attention_mask": t_mask.numpy(),
+                        "bboxes": t_boxes.numpy(),
+                    },
+                )
+                if not np.isfinite(ort16_out).all():
+                    raise RuntimeError(
+                        f"Mixed-FP16 ONNX produced non-finite logits at L={test_len} active={active}"
+                    )
+                diff16 = float(np.max(np.abs(pt_ref[:, : active + 1] - ort16_out[:, : active + 1])))
+                print(
+                    f"Mixed-FP16 parity check (L={test_len}, active={active}, {fp16_providers[0]}): max_abs_diff={diff16:.6f}"
+                )
+                if diff16 > 0.05:
+                    raise RuntimeError(
+                        f"Mixed-FP16 parity failed at L={test_len} active={active}: max_diff={diff16}"
+                    )
+        # Also verify batched multi-pane execution (B=4, L=512) with mixed padding lengths
         b_ids = torch.full((4, 512), pad_id, dtype=torch.long)
-        b_ids[:, 0] = cls_id
-        b_ids[:, 1:64] = torch.arange(100, 163, dtype=torch.long)
-        b_ids[:, 64] = sep_id
         b_mask = torch.zeros((4, 512), dtype=torch.long)
-        b_mask[:, :65] = 1
         b_boxes = torch.zeros((4, 512, 6), dtype=torch.long)
-        b_boxes[:, 1:64] = torch.tensor([50, 120, 320, 140, 270, 20], dtype=torch.long)
+        for bi, alen in enumerate((64, 180, 340, 510)):
+            b_ids[bi, 0] = cls_id
+            b_ids[bi, 1:alen] = torch.arange(100, 100 + alen - 1, dtype=torch.long)
+            b_ids[bi, alen] = sep_id
+            b_mask[bi, : alen + 1] = 1
+            b_boxes[bi, 1:alen] = torch.tensor([50, 120, 320, 140, 270, 20], dtype=torch.long)
         (b_out,) = sess16.run(
             ["logits"],
             {"input_ids": b_ids.numpy(), "attention_mask": b_mask.numpy(), "bboxes": b_boxes.numpy()},

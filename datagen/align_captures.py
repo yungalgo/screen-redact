@@ -1,6 +1,6 @@
 """Real-UI PP-OCRv5 extraction and hardened character-span ground-truth aligner.
 
-Processes real 2560x1440 screenshots captured in Phase B (`manifest.jsonl` from real cmux,
+Processes real 2560x1440 screenshots (`manifest.jsonl` from real cmux,
 Safari, Maccy, and Finder) through the EXACT live `PP-OCRv5` (`Detector` + `Recognizer`) +
 `order_lines` pipeline, then aligns injected ground-truth secrets using 5 hardened strategies:
   1. Exact + 0/O, 1/l OCR-folded substring matching.
@@ -261,7 +261,7 @@ def align_capture_dir(
     qa_samples: int = 24,
     min_match_rate: float = 0.85,
 ) -> dict:
-    """Run real PP-OCRv5 on all Phase B PNGs and emit aligned `{train,val,test}.jsonl`."""
+    """Run real PP-OCRv5 on all captured PNGs and emit aligned `{train,val,test}.jsonl`."""
     manifest_path = capture_dir / "manifest.jsonl"
     if not manifest_path.is_file():
         raise FileNotFoundError(f"Missing manifest.jsonl in {capture_dir}")

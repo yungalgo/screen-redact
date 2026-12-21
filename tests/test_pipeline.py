@@ -35,10 +35,10 @@ def test_non_pii_ui_artifact_filters_code_types_clocks_and_clipped_noise():
     assert _is_non_pii_ui_artifact("81%63%0%26%il", "81%63%0%26%il", 0.92)
     assert _is_non_pii_ui_artifact("Maccy Q", "Maccy Q type to search...", 0.95)
     assert _is_non_pii_ui_artifact("Decmber 20, 2026", "Decmber 20, 2026 11:55AM", 0.90)
-    assert _is_non_pii_ui_artifact("yungalgo@machine ~/Desktc", "yungalgo@machine ~/Desktc", 0.90)
+    assert _is_non_pii_ui_artifact("alexdev@machine ~/Desktc", "alexdev@machine ~/Desktc", 0.90)
     # Must NEVER filter a real secret typed into Maccy's search bar or after a shell prompt!
     assert not _is_non_pii_ui_artifact("4021 Ridgecrest", "Maccy Q 4021 Ridgecrest", 0.95)
-    assert not _is_non_pii_ui_artifact("algo@34.152.213.130", "yungalgo@machine ~/repos $ ssh algo@34.152.213.130", 0.98)
+    assert not _is_non_pii_ui_artifact("ops@198.51.100.130", "alexdev@machine ~/repos $ ssh ops@198.51.100.130", 0.98)
     # Must NEVER filter real secrets, PINs, or addresses!
     assert not _is_non_pii_ui_artifact("348350", "348350", 0.96)
     assert not _is_non_pii_ui_artifact("1234", "PIN=1234", 0.99)
@@ -328,3 +328,45 @@ def test_batched_multi_pane_classifier_runs_single_forward_pass():
     assert len(spans2) == 2
     assert clf.last_panes_run == 0
     assert clf.last_panes_cached == 2
+
+
+def test_settings_json_loader_and_allowlist_precedence(tmp_path):
+    import json
+
+    from screen_redact.config import load_settings
+    from screen_redact.floor import load_allowlist, load_blocklist
+
+    cfg_file = tmp_path / "settings.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "delay_ms": 1500,
+                "fps": 60,
+                "hold_last_safe_ms": 250,
+                "retroactive_typing": False,
+                "hover_lock": False,
+                "threshold": 0.42,
+                "redact_home_paths": True,
+                "mask_fill_rgb": [10, 20, 30],
+                "mask_border_rgb": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_settings(cfg_file)
+    assert cfg.delay_ms == 1500
+    assert cfg.fps == 60
+    assert cfg.hold_last_safe_ms == 250
+    assert cfg.retroactive_typing is False
+    assert cfg.hover_lock is False
+    assert cfg.threshold == 0.42
+    assert cfg.redact_home_paths is True
+    assert cfg.mask_fill_bgr == (30, 20, 10)
+    assert cfg.mask_border_bgr is None
+
+    bl_file = tmp_path / "blocklist.txt"
+    bl_file.write_text("# comment\nMySecretHandle\n", encoding="utf-8")
+    al_file = tmp_path / "allowlist.txt"
+    al_file.write_text("public_handle\nMySecretHandle\n", encoding="utf-8")
+    assert load_blocklist(bl_file) == ("mysecrethandle",)
+    assert load_allowlist(al_file) == ("public_handle", "mysecrethandle")

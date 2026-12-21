@@ -87,7 +87,7 @@ def render_agent_transcript(
     # --- Header & TUI chrome authentic to each of the 4 agents ---
     if agent == "agy":
         out.append(
-            f"{BG_BAR}{WHT} antigravity-cli {GRY}│{CYN} /Users/yungalgo/Desktop/repos/screen-redact "
+            f"{BG_BAR}{WHT} antigravity-cli {GRY}│{CYN} /Users/alex/repos/screen-redact "
             f"{GRY}│{YLW} auto · Gemini Neon · xhigh {RST}"
         )
         out.append("")
@@ -99,7 +99,7 @@ def render_agent_transcript(
         out.append(f"{GRN}• Worked for {rng.randint(1, 4)}m {rng.randint(10, 58)}s · {rng.randint(1, 12)}:{rng.randint(10, 59)} PM{RST}")
         out.append(f"{WHT}• Ran{RST} {CYN}git diff --stat && pytest -q{RST}")
     elif agent == "claude_code":
-        out.append(f"{MAG}╭─ Claude Code{RST} {GRY}opus-4.6 · /Users/yungalgo/Desktop/repos/screen-redact (main){RST}")
+        out.append(f"{MAG}╭─ Claude Code{RST} {GRY}opus-4.6 · /Users/alex/repos/screen-redact (main){RST}")
         out.append(f"{GRY}○ Thought for 1m {rng.randint(10, 55)}s (ctrl+o to expand){RST}")
         out.append(f"{GRN}●{RST} {BOLD}Bash{RST}({CYN}git status --short && cat config/runtime.env{RST})")
         out.append(f"{GRY}  ⎿{RST}  M screen_redact/ledger.py")

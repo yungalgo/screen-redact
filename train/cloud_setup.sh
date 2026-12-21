@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end Linux GPU VM training script (GCP L4 g2-standard-4 / AWS A10G g5.xlarge).
-# Generates Dataset v2 (with real GPU PP-OCRv5 alignment), trains Ettin-32M + 2D BBox,
+# Generates synthetic semantic corpus, trains Ettin-2D BBox classifier,
 # calibrates threshold for near-zero leaks, and exports the FP16 ONNX runtime bundle.
 set -euo pipefail
 
@@ -8,8 +8,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 MODELS_DIR="${MODELS_DIR:-$REPO_ROOT/models}"
-DATA_DIR="${DATA_DIR:-$REPO_ROOT/data/v2}"
-CKPT_DIR="${CKPT_DIR:-$REPO_ROOT/checkpoints/ettin2d-v2}"
+DATA_DIR="${DATA_DIR:-$REPO_ROOT/data/synthetic}"
+CKPT_DIR="${CKPT_DIR:-$REPO_ROOT/checkpoints/ettin2d}"
 EXPORT_DIR="${EXPORT_DIR:-$MODELS_DIR/ettin_2d}"
 
 DET_URL="https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx"
@@ -48,8 +48,8 @@ fi
 echo "$DET_SHA  $MODELS_DIR/ch_PP-OCRv5_det_mobile.onnx" | sha256sum -c -
 echo "$REC_SHA  $MODELS_DIR/en_PP-OCRv5_rec_mobile.onnx" | sha256sum -c -
 
-echo "==> 3. Generating Stage-A Synthetic Semantic Corpus"
-uv run --python 3.12 python -m datagen.stage_a_corpus \
+echo "==> 3. Generating Synthetic Semantic Corpus"
+uv run --python 3.12 python -m datagen.synthetic_corpus \
   --out "$DATA_DIR" \
   --nemotron-train 10000 \
   --nemotron-val 1000 \

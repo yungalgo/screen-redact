@@ -123,6 +123,11 @@ def load_blocklist(path: str | Path | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(terms))
 
 
+def load_allowlist(path: str | Path | None) -> tuple[str, ...]:
+    """Load local user allowlist terms that should never be redacted (unless also in blocklist)."""
+    return load_blocklist(path)
+
+
 @lru_cache(maxsize=4096)
 def _scan_line_floor_cached(
     text: str,

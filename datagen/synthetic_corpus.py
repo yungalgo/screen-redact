@@ -1,19 +1,21 @@
-"""Stage A Semantic Foundation corpus builder:
-  1. `nvidia/Nemotron-PII` filtered strictly to our locked 2-category redaction policy:
+"""Synthetic semantic PII & developer hard-negative corpus builder.
+
+Combines:
+  1. `nvidia/Nemotron-PII` filtered strictly to our 2-category redaction policy:
        - Category 1: Secrets & Credentials (keys, passwords, pins, CVVs, cards, bank/SSN,
          cookies, non-localhost IPs, MAC addresses).
        - Category 2: Personal Location & Contact (emails, phones, faxes, street addresses,
          coordinates, plus postcodes directly attached to a street address).
        - Everything else (names, dates, URLs, companies, cities/states alone, prose) -> 0!
-  2. Developer Secrets + TruffleHog/Gitleaks Hard-Negative Bank:
+  2. Developer Secrets + Hard-Negative Bank:
        - Real OSS source files, git diffs, sha256 digests, UUIDs, localhost, placeholders,
          harmless `.env` vars (`PORT=8080`, `LOG_LEVEL=info`), timers/metrics, empty form
-         labels, Maccy clean items (`"across"`, commands, metadata), Finder file lists.
-       - Mixed dev `.env` / shell / SSH / curl / JSON / Maccy / Safari / Finder-Quick-Look
+         labels, UI counter rows, PascalCase identifiers, clipboard items, and Finder lists.
+       - Mixed dev `.env` / shell / SSH / curl / JSON / clipboard / browser / Quick-Look
          text layouts with exact character spans, cue-word dropout, and partial typing prefixes.
 
-Produces ScreenPIIDataset-compatible JSONL (`train.jsonl`, `val.jsonl`, `test.jsonl`) so Stage A
-warms Ettin-32M/68M with deep semantic precision before Stage B adapts it to real 4-app macOS OCR.
+Produces ScreenPIIDataset-compatible JSONL (`train.jsonl`, `val.jsonl`, `test.jsonl`) with zero
+personal screenshots so anyone can train a general-purpose model or adapt it to their own desktop.
 """
 
 from __future__ import annotations
@@ -199,7 +201,7 @@ def _wrap_text_with_spans(
     return {
         "width": width,
         "height": height,
-        "source": "stage_a",
+        "source": "synthetic_nemotron",
         "lines": out_lines,
     }
 
@@ -275,7 +277,7 @@ def build_dev_hardneg_record(
     *,
     oss_chunks: list[list[str]] | None = None,
 ) -> dict:
-    """Build one developer/macOS-style Stage A record (50% 100%-clean hard negative, 50% mixed)."""
+    """Build one synthetic developer/desktop record (50% 100%-clean hard negative, 50% mixed)."""
     width, height = 2560, 1440
     mode = rng.choice(
         (
@@ -438,7 +440,7 @@ def build_dev_hardneg_record(
     return {
         "width": width,
         "height": height,
-        "source": f"stage_a_{mode}",
+        "source": f"synthetic_{mode}",
         "lines": lines,
     }
 
@@ -472,7 +474,7 @@ def collect_oss_code_chunks(repo_dirs: list[Path], *, lines_per_chunk: int = 24)
     return chunks
 
 
-def build_stage_a(
+def build_synthetic_corpus(
     out_dir: Path,
     *,
     nemotron_train: int = 40_000,
@@ -485,7 +487,7 @@ def build_stage_a(
     skip_nemotron: bool = False,
     seed: int = 2026,
 ) -> dict[str, int]:
-    """Build Stage A (`train.jsonl`, `val.jsonl`, `test.jsonl`) on disk."""
+    """Build synthetic semantic corpus (`train.jsonl`, `val.jsonl`, `test.jsonl`) on disk."""
     out_dir.mkdir(parents=True, exist_ok=True)
     oss_chunks = collect_oss_code_chunks(oss_dirs or [])
     counts: dict[str, int] = {}
@@ -533,7 +535,7 @@ def build_stage_a(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Build Stage A semantic foundation corpus")
+    parser = argparse.ArgumentParser(description="Build synthetic semantic PII corpus")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--nemotron-train", type=int, default=40_000)
     parser.add_argument("--nemotron-val", type=int, default=2_000)
@@ -546,7 +548,7 @@ def main():
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
-    counts = build_stage_a(
+    counts = build_synthetic_corpus(
         args.out,
         nemotron_train=args.nemotron_train,
         nemotron_val=args.nemotron_val,

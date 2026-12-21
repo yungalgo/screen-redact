@@ -198,7 +198,7 @@ def expand_real_ocr_dataset(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Expand aligned real-UI OCR graphs for Stage B training")
+    parser = argparse.ArgumentParser(description="Expand aligned real-UI OCR graphs for desktop fine-tuning")
     parser.add_argument("--in-jsonl", type=Path, required=True)
     parser.add_argument("--out-jsonl", type=Path, required=True)
     parser.add_argument("--split", default="train")

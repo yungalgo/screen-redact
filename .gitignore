@@ -19,4 +19,5 @@ models/
 .ruff_cache/
 channel.txt
 blocklist.txt
+allowlist.txt
 uv.lock

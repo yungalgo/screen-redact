@@ -96,12 +96,14 @@ class SessionLedger:
         max_retro_targets: int = 512,
         lookahead_window_frames: int = 90,
         bridge_radius: int = 3,
+        enable_retro_prefix: bool = True,
     ):
         self.thr_lock = float(thr_lock)
         self.thr_soft = float(thr_soft)
         self.min_ledger_chars = int(min_ledger_chars)
         self.lookahead_window_frames = int(lookahead_window_frames)
         self.bridge_radius = int(bridge_radius)
+        self.enable_retro_prefix = bool(enable_retro_prefix)
         self._lock = Lock()
         self._confirmed_strings: dict[str, int] = {}  # folded_str -> char_len
         self._soft_hits: dict[str, set[int]] = {}  # folded_key -> set of frame_seqs
@@ -275,7 +277,7 @@ class SessionLedger:
                         pos = idx + raw_len
 
         # 3. Retroactive typing-prefix lookback (catches 's' -> 'sk' -> 'sk-proj-...' from char #1!)
-        if retro:
+        if self.enable_retro_prefix and retro:
             for li, ln in enumerate(lines):
                 r = ln.region
                 text = ln.text

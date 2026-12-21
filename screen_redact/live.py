@@ -20,6 +20,7 @@ from typing import Self
 import cv2
 import numpy as np
 
+from .config import Settings, load_settings
 from .debug_hud import render_debug_overlay
 from .gate import Gate, Output
 from .pipeline import ScreenRedactor
@@ -70,11 +71,7 @@ class WinTimerResolution:
 
 
 def load_delay_ms() -> int:
-    cfg = json.loads(Path(__file__).with_name("settings.json").read_text(encoding="utf-8"))
-    delay = cfg["delay_ms"]
-    if type(delay) is not int or not 1 <= delay <= 10_000:
-        raise ValueError("Unusable buffer setting")
-    return delay
+    return load_settings().delay_ms
 
 
 def required_env(name: str) -> str:
@@ -82,16 +79,6 @@ def required_env(name: str) -> str:
     if not val:
         raise RuntimeError(f"Missing required environment variable: {name}")
     return val
-
-
-def _parse_rgb_to_bgr(var_name: str, default):
-    raw = os.environ.get(var_name, "").strip()
-    if not raw:
-        return default
-    parts = [int(x.strip()) for x in raw.split(",")]
-    if len(parts) != 3 or not all(0 <= v <= 255 for v in parts):
-        raise ValueError(f"Invalid RGB triplet in {var_name}")
-    return (parts[2], parts[1], parts[0])
 
 
 def resolve_dshow_index(ffmpeg_exe: str, device: str) -> int:
@@ -134,6 +121,7 @@ def stream_dshow(
     noise_tol: int = 12,
     max_pending: int | None = None,
     debug_overlay: bool = False,
+    settings: Settings | None = None,
 ):
     """Capture via OpenCV CAP_DSHOW with noise-tolerant dedup & fail-closed movement backpressure.
 
@@ -143,6 +131,8 @@ def stream_dshow(
     sub-150ms buffers, `max_pending=1` prevents queuing two heavy frames past the deadline
     while keeping full 60 FPS whenever per-frame analysis stays under 16.7ms.
     """
+    cfg = settings if settings is not None else load_settings()
+    out_fps = cfg.fps
     adaptive_pending = max_pending is None
     fixed_pending = 2 if max_pending is None else max_pending
     stopping = Event()
@@ -150,8 +140,8 @@ def stream_dshow(
     counts: Counter[str] = Counter()
     capture_stats = {"held_repeat": 0, "static_dedup": 0, "submitted_new": 0}
 
-    mask_fill = _parse_rgb_to_bgr("SCREEN_REDACT_MASK_RGB", (34, 30, 26))
-    mask_border = _parse_rgb_to_bgr("SCREEN_REDACT_MASK_BORDER_RGB", (80, 72, 64))
+    mask_fill = cfg.mask_fill_bgr
+    mask_border = cfg.mask_border_bgr
 
     with (
         WinTimerResolution(1),
@@ -161,13 +151,13 @@ def stream_dshow(
             width=WIDTH,
             height=HEIGHT,
             delay_ms=delay_ms,
-            fps=FPS,
+            fps=out_fps,
             input_timeout=5,
             prepare=scanner.warm,
             resolve=scanner.resolve_frame,
             mask_fill=mask_fill,
             mask_border=mask_border,
-            hold_last_safe_ms=500,
+            hold_last_safe_ms=cfg.hold_last_safe_ms,
         ) as gate,
     ):
         cap = cv2.VideoCapture(device_index, cv2.CAP_DSHOW)
@@ -178,8 +168,8 @@ def stream_dshow(
         cap.set(cv2.CAP_PROP_FPS, capture_fps)
 
         def capture():
-            period = 1.0 / FPS
-            min_dt = 0.005 if capture_fps <= FPS else max(0.005, period - 0.004)
+            period = 1.0 / out_fps
+            min_dt = 0.005 if capture_fps <= out_fps else max(0.005, period - 0.004)
             last_cap = 0.0
             fast_motion_streak = 0
             static_streak = 0
@@ -326,6 +316,7 @@ def main():
     parser.add_argument("--slate", action="store_true", help="Send 12s synthetic slate to OBS")
     parser.add_argument("--capture", action="store_true", help="Run live filtered DirectShow capture")
     parser.add_argument("--require-classifier", action="store_true", help="Fail if Ettin2D ONNX is missing")
+    parser.add_argument("--settings", type=Path, default=None, help="Path to custom settings.json")
     parser.add_argument("--debug-overlay", action="store_true", help="Draw green OCR outlines, mask tags, and timing HUD in OBS preview")
     args = parser.parse_args()
 
@@ -335,17 +326,24 @@ def main():
         raise RuntimeError("Live DirectShow capture requires Windows")
 
     cv2.setNumThreads(4)
-    delay_ms = load_delay_ms()
+    cfg = load_settings(args.settings)
+    delay_ms = cfg.delay_ms
+    lookahead_frames = max(180, (cfg.fps * delay_ms) // 1000 + 30)
 
     model_dir = required_env("SCREEN_REDACT_MODEL_DIR")
     classifier_dir = os.environ.get("SCREEN_REDACT_CLASSIFIER_DIR", "").strip() or None
-    blocklist_path = os.environ.get("SCREEN_REDACT_BLOCKLIST", "").strip() or None
 
     scanner = ScreenRedactor(
         model_dir,
         classifier_dir=classifier_dir,
         require_classifier=args.require_classifier,
-        blocklist_path=blocklist_path,
+        blocklist_path=cfg.blocklist_path,
+        allowlist_path=cfg.allowlist_path,
+        classifier_threshold=cfg.threshold,
+        redact_home_paths=cfg.redact_home_paths,
+        retroactive_typing=cfg.retroactive_typing,
+        hover_lock=cfg.hover_lock,
+        lookahead_window_frames=lookahead_frames,
     )
 
     if args.check:
@@ -368,7 +366,7 @@ def main():
                 required_env("SCREEN_REDACT_FFMPEG"),
                 required_env("SCREEN_REDACT_CAPTURE_NAME"),
             )
-            in_fps = int(os.environ.get("SCREEN_REDACT_CAPTURE_FPS", "60").strip() or "60")
+            in_fps = int(os.environ.get("SCREEN_REDACT_CAPTURE_FPS", str(cfg.fps)).strip() or str(cfg.fps))
             stream_dshow(
                 scanner,
                 sink,
@@ -376,6 +374,7 @@ def main():
                 delay_ms,
                 capture_fps=in_fps,
                 debug_overlay=args.debug_overlay,
+                settings=cfg,
             )
     finally:
         scanner.reset()

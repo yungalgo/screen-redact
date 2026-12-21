@@ -1,4 +1,4 @@
-"""Realistic PaddleOCR v5 text & bounding-box perturbation engine for Dataset v2.
+"""Realistic PaddleOCR v5 text & bounding-box perturbation engine.
 
 Applies controlled OCR-like errors (0/O, 1/l, dropped spaces, truncation, bbox jitter)
 while keeping every ground-truth sensitive character span (start, end) mathematically exact.

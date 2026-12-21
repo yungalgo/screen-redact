@@ -1,4 +1,4 @@
-"""Unit tests for Phase A: Stage A policy filtering, 4-app real-UI dry-run, Maccy atomic swap,
+"""Unit tests for synthetic policy filtering, 4-app real-UI dry-run, Maccy atomic swap,
 hardened OCR alignment (truncation, cross-line wrap, fuzzy, ignore_spans), and OCR augmentation.
 
 100% offline with ZERO GUI interaction.
@@ -18,10 +18,10 @@ from capture_real.maccy_scenarios import MaccySwapGuard, build_maccy_batch_items
 from capture_real.run_capture import run_split
 from capture_real.run_real_hil import build_real_hil_plan
 from capture_real.safari_scenarios import render_safari_page
-from datagen.align_real_captures import align_injected_to_ocr_lines
-from datagen.augment_ocr_graphs import augment_ocr_record
+from datagen.align_captures import align_injected_to_ocr_lines
+from datagen.augment import augment_ocr_record
 from datagen.identities import IdentityPool
-from datagen.stage_a_corpus import build_dev_hardneg_record, convert_nemotron_record
+from datagen.synthetic_corpus import build_dev_hardneg_record, convert_nemotron_record
 from screen_redact.types import OcrLine, Region
 
 
@@ -30,7 +30,7 @@ def test_nemotron_strict_two_category_policy_filter():
         "domain": "Financial Services",
         "text": (
             "I, Jason Miller, born 1987-05-22 at Acme Corp, live at 87 Avenida De La Estrella, "
-            "Austin, TX 78701. Email jason@northstar.invalid, host 127.0.0.1 and prod 58.79.10.4."
+            "Austin, TX 78701. Email jason@northstar.invalid, host 127.0.0.1 and prod 198.51.100.4."
         ),
         "spans": [
             {"start": 3, "end": 8, "label": "first_name"},
@@ -43,7 +43,7 @@ def test_nemotron_strict_two_category_policy_filter():
             {"start": 93, "end": 98, "label": "postcode"},
             {"start": 106, "end": 129, "label": "email"},
             {"start": 136, "end": 145, "label": "ipv4"},  # 127.0.0.1 -> must be 0!
-            {"start": 155, "end": 165, "label": "ipv4"},  # 58.79.10.4 -> must be 1!
+            {"start": 155, "end": 167, "label": "ipv4"},  # 198.51.100.4 -> must be 1!
         ],
     }
     rec = convert_nemotron_record(row, random.Random(7))
@@ -57,7 +57,7 @@ def test_nemotron_strict_two_category_policy_filter():
     assert "87 Avenida De La Estrella" in joined
     assert "78701" in joined  # postcode adjacent to street_address
     assert "jason@northstar.invalid" in joined
-    assert "58.79.10.4" in joined
+    assert "198.51.100.4" in joined
     # Names, DOB, company, city, localhost MUST stay 0!
     for forbidden in ("Jason", "Miller", "1987-05-22", "Acme", "Austin", "127.0.0.1"):
         assert forbidden not in joined
@@ -150,14 +150,14 @@ def test_augment_ocr_record_keeps_cross_pane_consistency_and_valid_bounds():
     assert aug["lines"][2]["spans"] == []
 
 
-def test_phase_a_four_app_dry_run_is_split_disjoint_and_gui_free(tmp_path: Path):
+def test_four_app_dry_run_is_split_disjoint_and_gui_free(tmp_path: Path):
     plan = {"cmux": 8, "safari": 8, "maccy_batches": 2, "maccy_rows": 3, "finder_rounds": 1}
     counts_train = run_split(tmp_path / "cap", "train", {"cmux", "safari", "maccy", "finder"}, plan=plan, dry_run=True)
     counts_val = run_split(tmp_path / "cap", "val", {"cmux", "safari", "maccy", "finder"}, plan=plan, dry_run=True)
     assert all(v > 0 for v in counts_train.values())
     assert all(v > 0 for v in counts_val.values())
 
-    # Also verify all 4 cmux agents, Finder sandbox, Safari pages, Maccy batches, Stage A dev, and HIL dry plan!
+    # Also verify all 4 cmux agents, Finder sandbox, Safari pages, Maccy batches, synthetic dev, and HIL dry plan!
     tr_pool, tr_rng = make_split_pool("train", 2026)
     te_pool, te_rng = make_split_pool("test", 2026)
     for agent in AGENT_STYLES:

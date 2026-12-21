@@ -19,7 +19,7 @@ import numpy as np
 from .classifier import Ettin2DClassifier
 from .ctc import merge_nearby_boxes, span_to_box
 from .det import DET_MODEL, Detector
-from .floor import load_blocklist, scan_screen_floor
+from .floor import load_allowlist, load_blocklist, scan_screen_floor
 from .gate import Masks
 from .ledger import FrameAnalysis, SessionLedger, ocr_fold, resolve_analysis_to_boxes
 from .ordering import order_lines
@@ -219,7 +219,12 @@ class ScreenRedactor:
         classifier_dir: str | Path | None = None,
         require_classifier: bool = False,
         blocklist_path: str | Path | None = None,
+        allowlist_path: str | Path | None = None,
         classifier_threshold: float | None = None,
+        redact_home_paths: bool = False,
+        retroactive_typing: bool = True,
+        hover_lock: bool = True,
+        lookahead_window_frames: int = 180,
         fixed_rec: bool = True,
     ):
         root = Path(model_dir)
@@ -244,12 +249,16 @@ class ScreenRedactor:
             self.classifier = None
 
         self.blocklist = load_blocklist(blocklist_path)
+        self.allowlist = load_allowlist(allowlist_path)
+        self.redact_home_paths = bool(redact_home_paths)
+        self.hover_lock = bool(hover_lock)
         cls_thr = self.classifier.threshold if self.classifier is not None else 0.30
         self.ledger = SessionLedger(
             thr_lock=max(0.88, cls_thr + 0.25),
             thr_soft=cls_thr,
-            lookahead_window_frames=180,
+            lookahead_window_frames=max(30, int(lookahead_window_frames)),
             bridge_radius=2,
+            enable_retro_prefix=retroactive_typing,
         )
         self._frame_seq = 0
         self._hover_lock = Lock()
@@ -382,7 +391,11 @@ class ScreenRedactor:
 
         ordered = order_lines(lines, width, height)
 
-        spans = scan_screen_floor(ordered, blocklist=self.blocklist)
+        spans = scan_screen_floor(
+            ordered,
+            blocklist=self.blocklist,
+            redact_home_paths=self.redact_home_paths,
+        )
         panes_run = 0
         panes_cached = 0
         if self.classifier is not None and ordered:
@@ -390,6 +403,18 @@ class ScreenRedactor:
             panes_run = self.classifier.last_panes_run
             panes_cached = self.classifier.last_panes_cached
             spans.extend(cls_spans)
+        if self.allowlist and spans:
+            filtered: list[TextSpan] = []
+            for sp in spans:
+                # Explicit blocklist always takes precedence over allowlist.
+                if sp.source == "blocklist" or not (0 <= sp.line_index < len(ordered)):
+                    filtered.append(sp)
+                    continue
+                frag = ordered[sp.line_index].text[sp.start : sp.end].strip().casefold()
+                if frag and any(term == frag or term in frag for term in self.allowlist):
+                    continue
+                filtered.append(sp)
+            spans = filtered
         spans = propagate_flagged_spans(ordered, spans)
         t3 = time.perf_counter()
 
@@ -448,23 +473,26 @@ class ScreenRedactor:
         self._frame_seq += 1
         dirty_tiles = self.detector.last_dirty_tiles
         hover_locked: list[Box] = []
-        with self._hover_lock:
-            if self._hover_refs:
-                surviving: dict[Box, tuple[np.ndarray, np.ndarray, int]] = {}
-                for pb, ref in self._hover_refs.items():
-                    px, py, pw, ph = pb
-                    if 0 <= px < px + pw <= width and 0 <= py < py + ph <= height:
-                        cur_crop = frame[py : py + ph, px : px + pw]
-                        if _box_still_present(
-                            cur_crop,
-                            ref[0],
-                            ref[1],
-                            ref[2],
-                            noise_tol=self.detector.noise_tol,
-                        ):
-                            surviving[pb] = ref
-                            hover_locked.append(pb)
-                self._hover_refs = surviving
+        if self.hover_lock:
+            with self._hover_lock:
+                if self._hover_refs:
+                    surviving: dict[Box, tuple[np.ndarray, np.ndarray, int]] = {}
+                    for pb, ref in self._hover_refs.items():
+                        px, py, pw, ph = pb
+                        if 0 <= px < px + pw <= width and 0 <= py < py + ph <= height:
+                            cur_crop = frame[py : py + ph, px : px + pw]
+                            if _box_still_present(
+                                cur_crop,
+                                ref[0],
+                                ref[1],
+                                ref[2],
+                                noise_tol=self.detector.noise_tol,
+                            ):
+                                surviving[pb] = ref
+                                hover_locked.append(pb)
+                    self._hover_refs = surviving
+                cur_epoch = self._hover_epoch
+        else:
             cur_epoch = self._hover_epoch
 
         # Capture tiny RAM-only crop hints for candidate masked boxes so `resolve_frame`
@@ -523,7 +551,7 @@ class ScreenRedactor:
         masks, resolved_spans = resolve_analysis_to_boxes(
             self.ledger, analysis, spans_to_masks
         )
-        if analysis.crop_hints and masks.boxes:
+        if self.hover_lock and analysis.crop_hints and masks.boxes:
             hint_map = dict(analysis.crop_hints)
             with self._hover_lock:
                 if analysis.hover_epoch == self._hover_epoch:

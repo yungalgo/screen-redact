@@ -27,10 +27,10 @@ def test_floor_catches_all_unambiguous_secrets():
         assert expected in matched, f"Expected {expected!r} in {matched!r} for line {line!r}"
 
     # File paths stay visible by default (2-category policy), and optional redact_home_paths=True works.
-    path_line = "Saved to /Users/yungalgo/Desktop/project.txt"
+    path_line = "Saved to /Users/alexdev/Desktop/project.txt"
     assert scan_line_floor(0, path_line) == []
     opt_spans = scan_line_floor(0, path_line, redact_home_paths=True)
-    assert [path_line[s.start : s.end] for s in opt_spans] == ["yungalgo"]
+    assert [path_line[s.start : s.end] for s in opt_spans] == ["alexdev"]
 
 
 def test_floor_zero_false_positives_on_code_and_ui():

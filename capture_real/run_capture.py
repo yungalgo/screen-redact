@@ -1,4 +1,4 @@
-"""Phase B unified real-UI 4-app macOS capture orchestrator (`cmux`, `Safari`, `Maccy`, `Finder`).
+"""Unified real-UI 4-app macOS capture orchestrator (`cmux`, `Safari`, `Maccy`, `Finder`).
 
 Captures ~1,100-1,300 real 2560x1440 screenshots directly from the 4 real macOS apps on Odyssey G5
 across strictly identity-disjoint `train` / `val` / `test` splits with 0 real PII:
@@ -33,7 +33,7 @@ from .safari_scenarios import (
 )
 
 # Default ~712 real 2560x1440 frames (~9-11 min total unattended macOS capture):
-#   train: ~496 frames (expands 12x -> ~5,500+ real-geometry Stage B graphs!)
+#   train: ~496 frames (expands 12x -> ~5,500+ real-geometry desktop graphs!)
 #   val:   ~108 frames | test: ~108 frames (strictly identity-disjoint)
 DEFAULT_PLAN: dict[str, dict[str, int]] = {
     "train": {"cmux": 180, "safari": 140, "maccy_batches": 16, "maccy_rows": 6, "finder_rounds": 10},
@@ -56,23 +56,23 @@ def run_split(
     counts: dict[str, int] = {}
 
     if "cmux" in apps and plan["cmux"] > 0:
-        print(f"[Phase B] {split}/cmux ({plan['cmux']} frames, dry_run={dry_run})...", flush=True)
+        print(f"[capture] {split}/cmux ({plan['cmux']} frames, dry_run={dry_run})...", flush=True)
         res = capture_cmux_batch(writer, pool, rng, split=split, count=plan["cmux"], dry_run=dry_run)
         counts["cmux"] = len(res)
 
     if "safari" in apps and plan["safari"] > 0:
-        print(f"[Phase B] {split}/safari ({plan['safari']} frames, dry_run={dry_run})...", flush=True)
+        print(f"[capture] {split}/safari ({plan['safari']} frames, dry_run={dry_run})...", flush=True)
         res = capture_safari_batch(writer, pool, rng, split=split, count=plan["safari"], dry_run=dry_run)
         counts["safari"] = len(res)
 
     if "finder" in apps and plan["finder_rounds"] > 0:
-        print(f"[Phase B] {split}/finder ({plan['finder_rounds']} rounds, dry_run={dry_run})...", flush=True)
+        print(f"[capture] {split}/finder ({plan['finder_rounds']} rounds, dry_run={dry_run})...", flush=True)
         res = capture_finder_batch(writer, pool, rng, split=split, rounds=plan["finder_rounds"], dry_run=dry_run)
         counts["finder"] = len(res)
 
     if "maccy" in apps and plan["maccy_batches"] > 0:
         print(
-            f"[Phase B] {split}/maccy ({plan['maccy_batches']} batches x {plan['maccy_rows']} rows, dry_run={dry_run})...",
+            f"[capture] {split}/maccy ({plan['maccy_batches']} batches x {plan['maccy_rows']} rows, dry_run={dry_run})...",
             flush=True,
         )
         if dry_run:
@@ -144,7 +144,7 @@ def run_split(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Real 4-app macOS UI capture orchestrator (Phase B)")
+    parser = argparse.ArgumentParser(description="Real 4-app macOS UI capture orchestrator")
     parser.add_argument("--out", type=Path, required=True, help="Output directory for PNGs + manifest.jsonl")
     parser.add_argument("--splits", type=str, default="train,val,test", help="Comma-separated splits")
     parser.add_argument("--apps", type=str, default="cmux,safari,finder,maccy", help="Comma-separated apps")

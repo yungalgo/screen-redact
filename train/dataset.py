@@ -1,7 +1,7 @@
 """Dataset PyTorch loader using the exact runtime `screen_redact.encoding` pipeline.
 
 Supports:
-  - Single or multiple JSONL files (for Stage A replay + Pass-2 mined hard negatives).
+  - Single or multiple JSONL files (for synthetic replay + mined hard negatives).
   - Explicit per-line `ignore_spans` (`-100` loss mask for ambiguous OCR boundaries).
   - Per-record `sample_weight` (default 1.0; upweighted for mined hard negatives).
 """
