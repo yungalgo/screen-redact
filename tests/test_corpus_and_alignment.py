@@ -16,7 +16,6 @@ from capture_real.common import ManifestWriter, make_split_pool
 from capture_real.finder_scenarios import build_finder_sandbox
 from capture_real.maccy_scenarios import MaccySwapGuard, build_maccy_batch_items
 from capture_real.run_capture import run_split
-from capture_real.run_real_hil import build_real_hil_plan
 from capture_real.safari_scenarios import render_safari_page
 from datagen.align_captures import align_injected_to_ocr_lines
 from datagen.augment import augment_ocr_record
@@ -172,6 +171,4 @@ def test_four_app_dry_run_is_split_disjoint_and_gui_free(tmp_path: Path):
     assert len(spec["mixed_dir"]["quicklook_secrets"]) == 2
     dev_rec = build_dev_hardneg_record(tr_pool, tr_rng)
     assert dev_rec["lines"]
-    hil_plan = build_real_hil_plan()
-    assert hil_plan["cmux"]["secrets"] and hil_plan["safari"]["secrets"] and hil_plan["maccy"]["secrets"]
     _ = ManifestWriter(tmp_path / "mw")

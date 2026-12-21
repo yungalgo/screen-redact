@@ -11,30 +11,21 @@ import numpy as np
 from .gate import Gate
 from .publish import HEIGHT, SLOTS, WIDTH
 
-FRAMES = 360
-RATE = 30
+FRAMES, RATE = 360, 30
 
 
 def images():
-    base = np.zeros((HEIGHT, WIDTH, 3), np.uint8)
-    base[:] = (46, 34, 27)
-
-    def line(a, title, y, scale, color):
-        cv2.putText(
-            a, title, (220, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 3, cv2.LINE_AA
-        )
-
-    line(base, "LOCAL CHECK", 256, 1.5, (188, 221, 103))
-    line(base, "screen-redact", 455, 3.2, (251, 249, 246))
-    line(base, "Synthetic video only", 1160, 1.35, (183, 178, 174))
-
+    base = np.full((HEIGHT, WIDTH, 3), (46, 34, 27), np.uint8)
+    for title, y, scale, color in (
+        ("LOCAL CHECK", 256, 1.5, (188, 221, 103)),
+        ("screen-redact", 455, 3.2, (251, 249, 246)),
+        ("Synthetic video only", 1160, 1.35, (183, 178, 174)),
+    ):
+        cv2.putText(base, title, (220, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 3, cv2.LINE_AA)
     value = base.copy()
-    line(value, "test@device.invalid", 635, 2.0, (200, 207, 248))
-    line(value, "Password: trial_03!", 800, 2.0, (253, 236, 226))
-    # Verify only the sensitive value regions (not the static "Password:" label when surgical).
-    changed = cv2.absdiff(base, value)
-    gray = cv2.cvtColor(changed, cv2.COLOR_BGR2GRAY) != 0
-    # Email line (~580..660) + password value right of "Password:" (x >= 560, y >= 730)
+    cv2.putText(value, "test@device.invalid", (220, 635), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (200, 207, 248), 3, cv2.LINE_AA)
+    cv2.putText(value, "Password: trial_03!", (220, 800), cv2.FONT_HERSHEY_SIMPLEX, 2.0, (253, 236, 226), 3, cv2.LINE_AA)
+    gray = cv2.cvtColor(cv2.absdiff(base, value), cv2.COLOR_BGR2GRAY) != 0
     target = np.zeros_like(gray)
     target[560:670, :] = gray[560:670, :]
     target[730:840, 560:] = gray[730:840, 560:]
@@ -48,35 +39,31 @@ def active(i: int) -> bool:
 def play(scan, publisher, delay: int):
     clean, signal, target = images()
     errors: list[str] = []
-    with Gate(
-        scan, width=WIDTH, height=HEIGHT, delay_ms=delay, fps=RATE, prepare=scan.warm
-    ) as gate:
-
+    with Gate(scan, width=WIDTH, height=HEIGHT, delay_ms=delay, fps=RATE, prepare=scan.warm) as gate:
         def feed():
             try:
                 start = perf_counter_ns() + 30_000_000
                 for i in range(FRAMES):
                     stamp = start + round(i * 1e9 / RATE)
-                    remaining = stamp - perf_counter_ns()
-                    if remaining > 0:
-                        sleep(remaining / 1e9)
+                    if (rem := stamp - perf_counter_ns()) > 0:
+                        sleep(rem / 1e9)
                     gate.submit(signal if active(i) else clean, stamp)
-            except Exception as exc:  # noqa: BLE001 — fail closed on synthetic feed error
+            except Exception as exc:  # noqa: BLE001
                 errors.append(type(exc).__name__)
             finally:
                 gate.end()
 
-        thread = Thread(target=feed, daemon=True)
-        thread.start()
+        t = Thread(target=feed, daemon=True)
+        t.start()
         count = 0
         try:
-            for packet in gate:
-                a = np.frombuffer(packet.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
-                if packet.status != "checked" or not a.any():
+            for pkt in gate:
+                a = np.frombuffer(pkt.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
+                if pkt.status != "checked" or not a.any():
                     raise RuntimeError("The synthetic stream missed a decision")
-                if active(packet.sequence) and a[target].any():
+                if active(pkt.sequence) and a[target].any():
                     raise RuntimeError("The synthetic mask did not cover the sensitive text")
-                publisher.send(packet)
+                publisher.send(pkt)
                 count += 1
             if errors or count != FRAMES:
                 raise RuntimeError("Interrupted synthetic stream")
@@ -84,7 +71,5 @@ def play(scan, publisher, delay: int):
         finally:
             publisher.black()
             gate.end()
-            thread.join(timeout=1)
-    print(
-        "360 synthetic frames passed the sender check. The capture device was not opened."
-    )
+            t.join(timeout=1)
+    print("360 synthetic frames passed the sender check. The capture device was not opened.")

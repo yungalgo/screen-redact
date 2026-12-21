@@ -1,4 +1,4 @@
-"""Four-slot local shared-memory frame bus for the dedicated OBS input. No sockets."""
+"""Four-slot local shared-memory frame bus for the dedicated OBS input (zero double-copy)."""
 
 from __future__ import annotations
 
@@ -28,20 +28,14 @@ SIZE = PIXELS + SLOTS * STRIDE
 
 
 class _Win:
-    """Per-logon-session, paging-file-backed mapping and a named guard."""
-
     def __init__(self, name: str):
         from ctypes import wintypes as w
 
         k = ctypes.WinDLL("kernel32", use_last_error=True)
-        k.CreateMutexW.argtypes = [w.LPVOID, w.BOOL, w.LPCWSTR]
-        k.CreateMutexW.restype = w.HANDLE
-        k.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
-        k.WaitForSingleObject.restype = w.DWORD
-        k.ReleaseMutex.argtypes = [w.HANDLE]
-        k.ReleaseMutex.restype = w.BOOL
-        k.CloseHandle.argtypes = [w.HANDLE]
-        k.CloseHandle.restype = w.BOOL
+        k.CreateMutexW.argtypes, k.CreateMutexW.restype = [w.LPVOID, w.BOOL, w.LPCWSTR], w.HANDLE
+        k.WaitForSingleObject.argtypes, k.WaitForSingleObject.restype = [w.HANDLE, w.DWORD], w.DWORD
+        k.ReleaseMutex.argtypes, k.ReleaseMutex.restype = [w.HANDLE], w.BOOL
+        k.CloseHandle.argtypes, k.CloseHandle.restype = [w.HANDLE], w.BOOL
         k.GetTickCount64.restype = ctypes.c_ulonglong
         self.k = k
         base = "Local\\" + name
@@ -69,8 +63,7 @@ class _Win:
 
     @contextmanager
     def locked(self):
-        result = self.k.WaitForSingleObject(self.guard, 100)
-        if result not in (0, 0x80):
+        if self.k.WaitForSingleObject(self.guard, 100) not in (0, 0x80):
             raise RuntimeError("Publication lock unavailable")
         try:
             yield self.data
@@ -85,8 +78,6 @@ class _Win:
 
 
 class _Linux:
-    """Headless Linux analogue using a private, owner-only /dev/shm object."""
-
     def __init__(self, name: str):
         self.path = Path("/dev/shm") / name
         self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
@@ -112,7 +103,7 @@ class _Linux:
                 break
             except BlockingIOError:
                 if time.monotonic() >= until:
-                    raise TimeoutError("Publication lock unavailable")
+                    raise TimeoutError("Publication lock unavailable") from None
                 time.sleep(0.0005)
         try:
             yield self.data
@@ -131,10 +122,10 @@ class Publisher:
             raise ValueError("Use a private channel ID of 32 lowercase hex characters")
         self._staging = np.empty((HEIGHT, WIDTH, 4), np.uint8)
         self._entries = bytearray(SLOTS * ENTRY.size)
-        self._repeat = 0
-        self._serial = 0
+        self._repeat = self._serial = 0
         self._last = -1
         self._previous = None
+        self._previous_frame: np.ndarray | None = None
         name = "privacy-" + channel
         if sys.platform == "win32":
             self._bus = _Win(name)
@@ -148,7 +139,7 @@ class Publisher:
             self._bus.close()
             raise
 
-    def _write(self, *, repeated: bool = False):
+    def _write(self, *, repeated: bool = False, src_bgr: np.ndarray | None = None):
         slot = self._serial % SLOTS
         self._repeat = self._repeat + 1 if repeated else 0
         with self._bus.locked() as data:
@@ -159,7 +150,11 @@ class Publisher:
                     data[start : start + STRIDE] = memoryview(self._staging).cast("B")
             elif self._repeat < SLOTS:
                 start = PIXELS + slot * STRIDE
-                data[start : start + STRIDE] = memoryview(self._staging).cast("B")
+                if src_bgr is not None:
+                    slot_view = np.frombuffer(data, np.uint8, count=STRIDE, offset=start).reshape(HEIGHT, WIDTH, 4)
+                    cv2.cvtColor(src_bgr, cv2.COLOR_BGR2BGRA, dst=slot_view)
+                else:
+                    data[start : start + STRIDE] = memoryview(self._staging).cast("B")
             self._serial += 1
             stamp = self._bus.now()
             ENTRY.pack_into(self._entries, slot * ENTRY.size, self._serial, stamp)
@@ -168,6 +163,7 @@ class Publisher:
 
     def _cover(self):
         self._previous = None
+        self._previous_frame = None
         self._staging.fill(0)
         self._staging[:, :, 3] = 255
         self._write()
@@ -192,16 +188,23 @@ class Publisher:
             self.black()
             raise TimeoutError("Stream over budget")
         if self._previous is output.bgr:
-            self._write(repeated=True)
+            if hasattr(self, "_bus"):
+                self._write(repeated=True, src_bgr=getattr(self, "_previous_frame", None))
+            else:
+                self._write(repeated=True)
             return
         frame = (
             output.bgr
             if isinstance(output.bgr, np.ndarray)
             else np.frombuffer(output.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
         )
-        cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA, dst=self._staging)
-        self._write()
+        if hasattr(self, "_bus"):
+            self._write(src_bgr=frame)
+        else:
+            cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA, dst=self._staging)
+            self._write()
         self._previous = output.bgr
+        self._previous_frame = frame
 
     def __enter__(self):
         return self

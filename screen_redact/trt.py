@@ -1,4 +1,4 @@
-"""Auto-detected TensorRT 10.x Execution Provider helpers with graceful CUDA fallback."""
+"""TensorRT 10.x Execution Provider helpers, shared ORT session builder, & Windows GPU clock lock."""
 
 from __future__ import annotations
 
@@ -16,136 +16,52 @@ _DLL_DIRS_ADDED = False
 _TRT_OK: bool | None = None
 
 
-class GpuClockLock:
-    """Best-effort NVIDIA boost-clock lock during streaming & TensorRT engine compilation.
+def _run_quiet(cmd: list[str], timeout: int = 3) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=False)
 
-    Prevents Windows NVIDIA PowerMizer from dropping clocks ~8-9x (e.g. 1950->210 MHz) during
-    static screen dedup or low-duty-cycle typing (which otherwise causes 100-350ms P8 stalls).
-    Tries direct `nvidia-smi -lgc/-lmc` first; if running non-elevated on Windows, falls back
-    to the optional zero-UAC scheduled tasks (`ScreenRedactGpuBoostOn`/`Off`). Always restores
-    default clocks on exit.
-    """
+
+class GpuClockLock:
+    """Best-effort NVIDIA boost-clock lock during streaming & TRT build (restores on exit)."""
 
     def __init__(self) -> None:
-        self._locked_gr = False
-        self._locked_mem = False
-        self._used_task = False
-
-    @staticmethod
-    def _current_gr_clock() -> int:
-        q = subprocess.run(
-            ["nvidia-smi", "--query-gpu=clocks.gr", "--format=csv,noheader,nounits"],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        if q.returncode != 0 or not q.stdout.strip():
-            return 0
-        return int(q.stdout.splitlines()[0].strip())
+        self._locked_gr = self._locked_mem = self._used_task = False
 
     def __enter__(self) -> Self:
         if sys.platform != "win32":
             return self
         with suppress(OSError, ValueError, subprocess.SubprocessError):
-            q = subprocess.run(
-                [
-                    "nvidia-smi",
-                    "--query-gpu=clocks.max.gr,clocks.max.mem",
-                    "--format=csv,noheader,nounits",
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=3,
-                check=False,
-            )
+            q = _run_quiet(["nvidia-smi", "--query-gpu=clocks.max.gr,clocks.max.mem", "--format=csv,noheader,nounits"])
             if q.returncode != 0 or not q.stdout.strip():
                 return self
             parts = [int(x.strip()) for x in q.stdout.splitlines()[0].split(",")]
-            if len(parts) != 2 or parts[0] < 500 or parts[1] < 500:
+            if len(parts) != 2 or min(parts) < 500:
                 return self
             max_gr, max_mem = parts
-            min_gr = max(500, int(max_gr * 0.80))
-            min_mem = max(500, int(max_mem * 0.90))
-            r_gr = subprocess.run(
-                ["nvidia-smi", "-lgc", f"{min_gr},{max_gr}"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=3,
-                check=False,
-            )
-            self._locked_gr = r_gr.returncode == 0
-            r_mem = subprocess.run(
-                ["nvidia-smi", "-lmc", f"{min_mem},{max_mem}"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=3,
-                check=False,
-            )
-            self._locked_mem = r_mem.returncode == 0
-
-            if not self._locked_gr:
-                # Non-admin fallback: invoke optional zero-UAC boost scheduled task if installed.
-                r_task = subprocess.run(
-                    ["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOn"],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    timeout=3,
-                    check=False,
-                )
-                if r_task.returncode == 0:
-                    deadline = time.monotonic() + 0.8
-                    while time.monotonic() < deadline:
-                        if self._current_gr_clock() >= min(1000, min_gr):
-                            self._used_task = True
-                            break
-                        time.sleep(0.05)
-                    if not self._used_task:
-                        # Task launched cleanly; still schedule reset on exit.
-                        self._used_task = True
-
-            if not (self._locked_gr or self._used_task):
-                print(
-                    "Warning: GPU boost clock lock unavailable without Admin permissions; "
-                    "NVIDIA PowerMizer P8 throttling may increase frame latency.",
-                    file=sys.stderr,
-                    flush=True,
-                )
+            min_gr, min_mem = max(500, int(max_gr * 0.80)), max(500, int(max_mem * 0.90))
+            self._locked_gr = _run_quiet(["nvidia-smi", "-lgc", f"{min_gr},{max_gr}"]).returncode == 0
+            self._locked_mem = _run_quiet(["nvidia-smi", "-lmc", f"{min_mem},{max_mem}"]).returncode == 0
+            if not self._locked_gr and _run_quiet(["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOn"]).returncode == 0:
+                deadline = time.monotonic() + 0.8
+                while time.monotonic() < deadline:
+                    gq = _run_quiet(["nvidia-smi", "--query-gpu=clocks.gr", "--format=csv,noheader,nounits"], timeout=2)
+                    if gq.returncode == 0 and gq.stdout.strip() and int(gq.stdout.splitlines()[0].strip()) >= min(1000, min_gr):
+                        break
+                    time.sleep(0.05)
+                self._used_task = True
         return self
 
     def __exit__(self, *_) -> None:
-        if self._used_task:
-            with suppress(OSError, subprocess.SubprocessError):
-                subprocess.run(
-                    ["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOff"],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    timeout=3,
-                    check=False,
-                )
-        if self._locked_gr:
-            subprocess.run(
-                ["nvidia-smi", "-rgc"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=3,
-                check=False,
-            )
-        if self._locked_mem:
-            subprocess.run(
-                ["nvidia-smi", "-rmc"],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=3,
-                check=False,
-            )
+        with suppress(OSError, subprocess.SubprocessError):
+            if self._used_task:
+                _run_quiet(["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOff"])
+            if self._locked_gr:
+                _run_quiet(["nvidia-smi", "-rgc"])
+            if self._locked_mem:
+                _run_quiet(["nvidia-smi", "-rmc"])
 
 
 @contextmanager
 def trt_build_clock_lock(cache_dir: Path):
-    """Lock GPU clocks ONLY when compiling a fresh TensorRT engine (no cached .engine yet)."""
     if any(cache_dir.glob("*.engine")):
         yield
         return
@@ -154,101 +70,100 @@ def trt_build_clock_lock(cache_dir: Path):
 
 
 def ensure_trt_dll_paths() -> None:
-    """Register bundled NVIDIA/TensorRT DLL directories on Windows before ORT loads TRT EP."""
     global _DLL_DIRS_ADDED
     if _DLL_DIRS_ADDED or sys.platform != "win32":
         return
     _DLL_DIRS_ADDED = True
-
-    candidates: list[Path] = []
-    # Check both sys.prefix (active venv) and onnxruntime's own site-packages root.
-    site_roots: list[Path] = [Path(sys.prefix) / "Lib" / "site-packages"]
-    for p in sys.path:
-        if p and p.endswith("site-packages"):
-            sp = Path(p)
-            if sp not in site_roots:
-                site_roots.append(sp)
-
-    for sp in site_roots:
-        trt_libs = sp / "tensorrt_libs"
-        if trt_libs.is_dir():
-            candidates.append(trt_libs)
-        nvidia_dir = sp / "nvidia"
-        if nvidia_dir.is_dir():
-            for sub in sorted(nvidia_dir.iterdir()):
-                bin_dir = sub / "bin"
-                if bin_dir.is_dir():
-                    candidates.append(bin_dir)
-
-    path_parts = os.environ.get("PATH", "").split(os.pathsep)
-    added_path = False
-    for d in candidates:
+    roots = list(dict.fromkeys([Path(sys.prefix) / "Lib" / "site-packages", *(Path(p) for p in sys.path if p and p.endswith("site-packages"))]))
+    cands = [
+        d for sp in roots
+        for d in (([sp / "tensorrt_libs"] if (sp / "tensorrt_libs").is_dir() else []) + ([sub / "bin" for sub in sorted((sp / "nvidia").iterdir()) if (sub / "bin").is_dir()] if (sp / "nvidia").is_dir() else []))
+    ]
+    parts, added = os.environ.get("PATH", "").split(os.pathsep), False
+    for d in cands:
         s = str(d)
         if hasattr(os, "add_dll_directory"):
-            try:
+            with suppress(OSError):
                 _DLL_HANDLES.append(os.add_dll_directory(s))
-            except OSError:
-                pass
-        if s not in path_parts:
-            path_parts.insert(0, s)
-            added_path = True
-    if added_path:
-        os.environ["PATH"] = os.pathsep.join(path_parts)
+        if s not in parts:
+            parts.insert(0, s)
+            added = True
+    if added:
+        os.environ["PATH"] = os.pathsep.join(parts)
 
 
 def trt_available(ort) -> bool:
-    """Return True iff ORT TensorrtExecutionProvider and TensorRT 10 runtime DLLs are usable."""
     global _TRT_OK
     if os.environ.get("SCREEN_REDACT_NO_TRT", "").strip() == "1":
         return False
     if _TRT_OK is not None:
         return _TRT_OK
-
     ensure_trt_dll_paths()
     if "TensorrtExecutionProvider" not in ort.get_available_providers():
         _TRT_OK = False
         return False
-
-    lib_names = ("nvinfer_10.dll",) if sys.platform == "win32" else ("libnvinfer.so.10",)
-    for lib in lib_names:
-        try:
-            ctypes.CDLL(lib)
-            _TRT_OK = True
-            return True
-        except OSError:
-            continue
-    _TRT_OK = False
-    return False
+    try:
+        ctypes.CDLL("nvinfer_10.dll" if sys.platform == "win32" else "libnvinfer.so.10")
+        _TRT_OK = True
+    except OSError:
+        _TRT_OK = False
+    return _TRT_OK
 
 
 def trt_cache_dir(model_path: Path, subdir: str) -> Path:
-    """Return persistent directory for cached TensorRT engines and timing caches."""
     base = os.environ.get("SCREEN_REDACT_TRT_CACHE", "").strip()
-    root = Path(base) if base else (model_path.parent / ".trt_cache")
-    target = root / subdir
+    target = (Path(base) if base else (model_path.parent / ".trt_cache")) / subdir
     target.mkdir(parents=True, exist_ok=True)
     return target
 
 
-def trt_provider_options(
-    cache_dir: Path,
-    *,
-    min_shapes: str,
-    opt_shapes: str,
-    max_shapes: str,
-    fp16: bool = True,
-    opt_level: int = 2,
-    workspace_mb: int = 2048,
-) -> dict[str, object]:
-    """Build standard ORT 1.20+ TensorrtExecutionProvider option dict with disk engine cache."""
+def trt_provider_options(cache_dir: Path, *, min_shapes: str, opt_shapes: str, max_shapes: str, fp16: bool = True, opt_level: int = 2, workspace_mb: int = 2048) -> dict[str, object]:
     return {
-        "device_id": 0,
-        "trt_fp16_enable": fp16,
-        "trt_max_workspace_size": workspace_mb * 1024 * 1024,
-        "trt_engine_cache_enable": True,
-        "trt_engine_cache_path": str(cache_dir),
-        "trt_builder_optimization_level": opt_level,
-        "trt_profile_min_shapes": min_shapes,
-        "trt_profile_opt_shapes": opt_shapes,
-        "trt_profile_max_shapes": max_shapes,
+        "device_id": 0, "trt_fp16_enable": fp16, "trt_max_workspace_size": workspace_mb * 1024 * 1024,
+        "trt_engine_cache_enable": True, "trt_engine_cache_path": str(cache_dir), "trt_builder_optimization_level": opt_level,
+        "trt_profile_min_shapes": min_shapes, "trt_profile_opt_shapes": opt_shapes, "trt_profile_max_shapes": max_shapes,
     }
+
+
+def open_ort_session(
+    model: bytes | str | Path,
+    *,
+    device: str,
+    label: str,
+    cuda_heuristic: bool = False,
+    trt: tuple[Path, str, str, str, str, int] | None = None,
+):
+    """Unified ORT session builder for CUDA+TRT, CUDA, and CPU with strict fail-closed checks."""
+    if device == "cuda":
+        ensure_trt_dll_paths()
+    import onnxruntime as ort
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = 1 if device == "cuda" else 4
+    opts.inter_op_num_threads = 1
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    src = str(model) if isinstance(model, Path) else model
+
+    if device == "cpu":
+        return ort.InferenceSession(src, opts, providers=["CPUExecutionProvider"])
+    if device != "cuda":
+        raise ValueError(f"Unsupported device: {device}")
+    if "CUDAExecutionProvider" not in ort.get_available_providers():
+        raise RuntimeError(f"CUDA is required for live {label}")
+    cuda_ep: object = ("CUDAExecutionProvider", {"cudnn_conv_algo_search": "HEURISTIC"}) if cuda_heuristic else "CUDAExecutionProvider"
+
+    if trt is not None and trt_available(ort):
+        model_path, subdir, mn, opt_s, mx, ws_mb = trt
+        cache = trt_cache_dir(model_path, subdir)
+        trt_opts = trt_provider_options(cache, min_shapes=mn, opt_shapes=opt_s, max_shapes=mx, fp16=True, opt_level=2, workspace_mb=ws_mb)
+        with trt_build_clock_lock(cache):
+            sess = ort.InferenceSession(src, opts, providers=[("TensorrtExecutionProvider", trt_opts), cuda_ep])
+        if "TensorrtExecutionProvider" not in sess.get_providers():
+            raise RuntimeError(f"TensorRT EP unavailable for {label}")
+        return sess
+
+    sess = ort.InferenceSession(src, opts, providers=[cuda_ep])
+    sess.disable_fallback()
+    if sess.get_providers()[0] != "CUDAExecutionProvider":
+        raise RuntimeError(f"GPU session unavailable for {label}")
+    return sess

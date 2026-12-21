@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "screen-redact"
-version = "0.1.0"
+version = "1.0.0"
 description = "Open-source real-time, fail-closed PII redaction for 1440p/1080p programming livestreams and OBS."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -43,11 +43,13 @@ train = [
 dev = [
     "pytest>=8.3",
     "ruff>=0.9",
+    "hypothesis>=6.100",
+    "z3-solver>=4.13",
 ]
 
 [project.scripts]
 screen-redact-live = "screen_redact.live:main"
-screen-redact-datagen = "datagen.build_dataset:main"
+screen-redact-datagen = "datagen.synthetic_corpus:main"
 screen-redact-train = "train.train:main"
 screen-redact-export = "train.export_onnx:main"
 

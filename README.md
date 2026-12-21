@@ -231,13 +231,20 @@ See [`train/cloud_setup.sh`](train/cloud_setup.sh) for a one-shot Linux GPU VM b
 
 ## Repository Layout
 
-- `screen_redact/` — Real-time runtime: dirty-tile detector (`det.py`), cached CTC recognizer (`rec.py`), XY-cut & pane splitter (`layout.py`), batched Ettin-2D classifier (`classifier.py`), deterministic floor & lists (`floor.py`), temporal ledger & hover lock (`ledger.py`), fail-closed gate (`gate.py`), shared-memory publisher (`publish.py`), typed settings (`config.py`, `settings.json`), and live entry point (`live.py`).
+- `screen_redact/` — Real-time runtime: dirty-tile detector (`det.py`), cached CTC recognizer (`rec.py`, `ctc.py`), XY-cut & pane splitter (`ordering.py`), NumPy 2D encoder (`encoding.py`), batched Ettin-2D classifier (`classifier.py`), deterministic floor & lists (`floor.py`), Aho-Corasick temporal ledger (`ledger.py`), hover lock & pipeline (`pipeline.py`), fail-closed gate (`gate.py`), direct-mmap shared-memory publisher (`publish.py`), typed settings (`config.py`, `settings.json`), and live entry point (`live.py`).
 - `datagen/` — Synthetic corpus builder (`synthetic_corpus.py`), identity & hard-negative banks (`identities.py`, `hard_negatives.py`), OCR noise simulator (`noise.py`), real-capture PP-OCRv5 aligner (`align_captures.py`), and 2D layout augmenter (`augment.py`).
 - `capture_real/` — Opt-in real-app screenshot capture harnesses (`cmux`, `safari`, `finder`, `maccy`) with atomic database guards.
 - `train/` — `Ettin2DForPII` model (`model.py`), focal BCE + knowledge distillation trainer (`train.py`), dataset loader (`dataset.py`), and opset-18 GeGLU-safe mixed-FP16 exporter (`export_onnx.py`).
-- `scripts/` — Verified model downloader (`download_models.py`), ONNX graph & safe-FP16 optimizer (`optimize_onnx.py`), Windows launchers (`scripts/windows/`), and hardware-in-the-loop quality auditor (`hil_real_audit.py`).
+- `scripts/` — Verified model downloader (`download_models.py`) and Windows launchers (`scripts/windows/`).
 - `obs/` — Native C++ OBS Studio `Filtered desktop` input source (`GPL-2.0-or-later`).
-- `tests/` — Unit tests covering gate invariants, CTC pixel bounds, layout & pane batching, floor/blocklist/allowlist precedence, ledger/hover lock, corpus alignment, and Ettin-2D forward/export.
+- `tests/` — Unit tests, **16 Z3 SMT formal invariant proofs** (`test_formal_invariants.py`), and **21 Hypothesis property-based regression tests** (`test_bug_properties.py`) covering every historical bug and formally discovered counterexample.
+
+### Running Tests & Formal Verification
+
+```bash
+uv sync --python 3.12 --extra runtime-cpu --extra datagen --extra dev
+uv run pytest -v
+```
 
 ## Licensing
 
