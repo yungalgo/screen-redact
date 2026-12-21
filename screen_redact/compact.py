@@ -1,10 +1,9 @@
-"""Add TopK(1) and FP16 static-shape specialization to en_PP-OCRv5_rec_mobile.onnx,
-and GPU uint8 NHWC->NCHW normalization + static-shape specialization to ch_PP-OCRv5_det_mobile.onnx.
+"""Add TopK(1) to en_PP-OCRv5_rec_mobile.onnx and GPU uint8 NHWC->NCHW normalization
+for dynamic TensorRT FP16 PP-OCRv5 det/rec engines.
 """
 
 from __future__ import annotations
 
-import numpy as np
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
 
@@ -133,60 +132,6 @@ def specialize_u8_dynamic(
     return model.SerializeToString()
 
 
-def specialize_det_u8(data: bytes, batch: int, height: int, width: int) -> bytes:
-    """Fix detector input to uint8 (batch, height, width, 3) and normalize on GPU.
-
-    Eliminates CPU `cv2.dnn.blobFromImage` (8+ ms at 1600x928) and cuts PCIe upload 4x
-    while keeping all detector weights and activations in exact FP32.
-    """
-    model = schema().FromString(data)
-    graph = model.graph
-    (entry,) = graph.input
-    orig_in = entry.name
-    entry.name = "sr_bgr_u8"
-    entry.type.tensor.elem_type = 2  # TensorProto.UINT8
-    dims = entry.type.tensor.shape.dim
-    if len(dims) != 4:
-        raise ValueError("Unexpected detector input rank")
-    for d, n in zip(dims, [batch, height, width, 3], strict=True):
-        d.ClearField("param")
-        d.size = n
-
-    graph.initializer.add(name="sr_det_scale", dims=[1], data_type=1, values=[1.0 / 127.5])
-    graph.initializer.add(name="sr_det_bias", dims=[1], data_type=1, values=[-1.0])
-
-    existing_raw = [n.SerializeToString() for n in graph.node]
-    del graph.node[:]
-
-    n_cast = graph.node.add(
-        op_type="Cast", name="sr_u8_cast", input=["sr_bgr_u8"], output=["sr_u8_f32"]
-    )
-    n_cast.attribute.add(name="to", i=1, type=2)
-
-    n_tr = graph.node.add(
-        op_type="Transpose", name="sr_nhwc_nchw", input=["sr_u8_f32"], output=["sr_nchw"]
-    )
-    n_tr.attribute.add(name="perm", ints=[0, 3, 1, 2], type=7)
-
-    graph.node.add(
-        op_type="Mul",
-        name="sr_scale",
-        input=["sr_nchw", "sr_det_scale"],
-        output=["sr_scaled"],
-    )
-    graph.node.add(
-        op_type="Add",
-        name="sr_shift",
-        input=["sr_scaled", "sr_det_bias"],
-        output=[orig_in],
-    )
-
-    for raw_n in existing_raw:
-        graph.node.add().ParseFromString(raw_n)
-
-    return model.SerializeToString()
-
-
 def compact(data: bytes) -> tuple[bytes, int]:
     model = schema().FromString(data)
     (version,) = [o.version for o in model.opset if o.domain in ("", "ai.onnx")]
@@ -209,37 +154,3 @@ def compact(data: bytes) -> tuple[bytes, int]:
     ids.name = "sr_index"
     ids.type.tensor.elem_type = 7
     return model.SerializeToString(), classes
-
-
-def specialize(packed: bytes, count: int, width: int) -> bytes:
-    model = schema().FromString(packed)
-    graph = model.graph
-    (entry,) = graph.input
-    dims = entry.type.tensor.shape.dim
-    if (
-        len(dims) != 4
-        or dims[1].size != 3
-        or (dims[2].size != 48 and not dims[2].param)
-    ):
-        raise ValueError("Unexpected OCR shape")
-    for d, n in zip(dims, [count, 3, 48, width], strict=True):
-        d.ClearField("param")
-        d.size = n
-    for tensor in graph.initializer:
-        if tensor.data_type != 1:
-            continue
-        old = (
-            np.frombuffer(tensor.raw, np.float32)
-            if tensor.raw
-            else np.asarray(tensor.values, np.float32)
-        )
-        new = old.astype(np.float16)
-        if not np.isfinite(new).all() or new.size != np.prod(tensor.dims):
-            raise ValueError("Invalid converted initializer")
-        tensor.raw = new.tobytes()
-        tensor.ClearField("values")
-        tensor.data_type = 10
-    for value in [entry, *graph.output, *graph.intermediate]:
-        if value.type.tensor.elem_type == 1:
-            value.type.tensor.elem_type = 10
-    return model.SerializeToString()

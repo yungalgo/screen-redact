@@ -27,7 +27,7 @@ class Output:
     released_ns: int
     status: str
     boxes: tuple[Box, ...]
-    bgr: bytes = field(repr=False)
+    bgr: bytes | np.ndarray = field(repr=False)
     analysis_ns: int
     reused: bool
 
@@ -37,16 +37,63 @@ _HOLD_SLOT = object()
 
 @dataclass(slots=True, eq=False)
 class _Job:
-    original: bytes = field(repr=False)
+    original: bytes | np.ndarray | None = field(repr=False)
     expires: int
     job_id: int = 0
-    result: bytes | None = field(default=None, repr=False)
+    result: bytes | np.ndarray | None = field(default=None, repr=False)
     analysis: object | None = field(default=None, repr=False)
     boxes: tuple[Box, ...] = ()
     ready: int = 0
     cost: int = 0
     failure: str = ""
     refs: int = 0
+
+
+def paint_array(
+    source: np.ndarray,
+    shape: tuple[int, int, int],
+    decision: Masks,
+    *,
+    fill: tuple[int, int, int] = (0, 0, 0),
+    border: tuple[int, int, int] | None = None,
+) -> np.ndarray:
+    """Single-copy GIL-released immutable array paint (zero bytearray->bytes double copy)."""
+    if type(decision) is not Masks or type(decision.boxes) is not tuple:
+        raise ValueError("No explicit decision")
+    height, width, channels = shape
+    if (
+        type(source) is not np.ndarray
+        or source.dtype != np.uint8
+        or source.shape != shape
+        or not source.flags.c_contiguous
+        or channels != 3
+    ):
+        raise ValueError("Invalid source")
+    if not decision.boxes:
+        if source.flags.writeable:
+            source = source.copy()
+            source.flags.writeable = False
+        return source
+    for box in decision.boxes:
+        if (
+            type(box) is not tuple
+            or len(box) != 4
+            or not all(type(i) is int for i in box)
+        ):
+            raise ValueError("Invalid geometry")
+        x, y, w, h = box
+        if not (0 <= x < x + w <= width and 0 <= y < y + h <= height):
+            raise ValueError("Mask outside image")
+    pixels = source.copy()
+    for x, y, w, h in decision.boxes:
+        pixels[y : y + h, x : x + w] = fill
+        if border is not None and w >= 2 and h >= 2:
+            pixels[y, x : x + w] = border
+            pixels[y + h - 1, x : x + w] = border
+            pixels[y : y + h, x] = border
+            pixels[y : y + h, x + w - 1] = border
+    pixels.flags.writeable = False
+    return pixels
 
 
 def paint(
@@ -148,7 +195,7 @@ class Gate:
         self._work = deque()
         self._last = None
         self._last_ready: _Job | None = None
-        self._last_safe_pixels: bytes | None = None
+        self._last_safe_pixels: bytes | np.ndarray | None = None
         self._last_safe_boxes: tuple[Box, ...] = ()
         self._last_safe_ns: int = 0
         self._next_job_id: int = 0
@@ -190,7 +237,7 @@ class Gate:
                 return 0.0
             return (perf_counter_ns() - self._in_flight_start_ns) / 1_000_000.0
 
-    def submit(self, pixels: bytes | None, captured_ns: int | None = None):
+    def submit(self, pixels: bytes | np.ndarray | None, captured_ns: int | None = None):
         """A missing or malformed image gets a black slot. A full queue stops input."""
         now = perf_counter_ns()
         stamp = now if captured_ns is None else captured_ns
@@ -209,13 +256,25 @@ class Gate:
             self._time = stamp
             due = stamp + self._delay
             same = False
-            if type(pixels) is not bytes or len(pixels) != len(self._black):
+            valid_bytes = type(pixels) is bytes and len(pixels) == len(self._black)
+            valid_arr = (
+                type(pixels) is np.ndarray
+                and pixels.dtype == np.uint8
+                and pixels.shape == self._shape
+                and pixels.flags.c_contiguous
+            )
+            if valid_arr:
+                pixels.flags.writeable = False
+            if not (valid_bytes or valid_arr):
                 job = None
                 self._last = None
             elif (
                 self._last is not None
-                and self._last.original == pixels
                 and not self._last.failure
+                and (
+                    self._last.original is pixels
+                    or (valid_bytes and type(self._last.original) is bytes and self._last.original == pixels)
+                )
             ):
                 job = self._last
                 job.expires = due
@@ -227,7 +286,7 @@ class Gate:
                     and self._last.refs <= 0
                     and self._last is not self._last_ready
                 ):
-                    self._last.original = b""
+                    self._last.original = None
                     self._last.analysis = None
                     self._last.result = None
                 self._next_job_id += 1
@@ -293,16 +352,31 @@ class Gate:
             err_type = ""
             analysis_obj = None
             try:
-                original = np.frombuffer(job.original, np.uint8).reshape(self._shape)
+                src_orig = job.original
+                if src_orig is None:
+                    raise ValueError("Missing source pixels")
+                if isinstance(src_orig, np.ndarray):
+                    original = src_orig
+                else:
+                    original = np.frombuffer(src_orig, np.uint8).reshape(self._shape)
                 verdict = self._scan(original)
                 if self._resolve is None:
-                    output = paint(
-                        job.original,
-                        self._shape,
-                        verdict,
-                        fill=self._mask_fill,
-                        border=self._mask_border,
-                    )
+                    if isinstance(src_orig, np.ndarray):
+                        output = paint_array(
+                            src_orig,
+                            self._shape,
+                            verdict,
+                            fill=self._mask_fill,
+                            border=self._mask_border,
+                        )
+                    else:
+                        output = paint(
+                            src_orig,
+                            self._shape,
+                            verdict,
+                            fill=self._mask_fill,
+                            border=self._mask_border,
+                        )
                     boxes = verdict.boxes
                 else:
                     if verdict is None:
@@ -338,7 +412,7 @@ class Gate:
                         and prev_ready is not self._last
                         and prev_ready.refs <= 0
                     ):
-                        prev_ready.original = b""
+                        prev_ready.original = None
                         prev_ready.analysis = None
                         prev_ready.result = None
                 if (
@@ -348,14 +422,14 @@ class Gate:
                 ):
                     skipped = self._work.popleft()
                     skipped.failure = "overload"
-                    skipped.original = b""
+                    skipped.original = None
                     self.expired += 1
                 if (
                     self._resolve is None
                     and job is not self._last
                     and job is not self._last_ready
                 ):
-                    job.original = b""
+                    job.original = None
 
     def end(self):
         """Seal the input, preserving outstanding decisions through final output."""
@@ -363,29 +437,38 @@ class Gate:
             self._ended = True
             for ref in (self._last, self._last_ready):
                 if ref is not None and ref.refs <= 0:
-                    ref.original = b""
+                    ref.original = None
                     ref.analysis = None
                     ref.result = None
             self._last = None
             self._last_ready = None
             self._cv.notify_all()
 
-    def _materialize_job(self, job: _Job) -> tuple[str, bytes, tuple[Box, ...], int]:
+    def _materialize_job(self, job: _Job) -> tuple[str, bytes | np.ndarray, tuple[Box, ...], int]:
         """Resolve and paint a completed job (caller holds `self._cv`)."""
         if self._resolve is not None:
-            if job.analysis is None or not job.original:
+            if job.analysis is None or job.original is None:
                 return "scan_error", self._black, self._cover, 0
             try:
                 resolved_verdict = self._resolve(job.analysis)
                 if job.result is not None and job.boxes == resolved_verdict.boxes:
                     return "checked", job.result, job.boxes, job.cost
-                pixels = paint(
-                    job.original,
-                    self._shape,
-                    resolved_verdict,
-                    fill=self._mask_fill,
-                    border=self._mask_border,
-                )
+                if isinstance(job.original, np.ndarray):
+                    pixels: bytes | np.ndarray = paint_array(
+                        job.original,
+                        self._shape,
+                        resolved_verdict,
+                        fill=self._mask_fill,
+                        border=self._mask_border,
+                    )
+                else:
+                    pixels = paint(
+                        job.original,
+                        self._shape,
+                        resolved_verdict,
+                        fill=self._mask_fill,
+                        border=self._mask_border,
+                    )
                 job.result = pixels
                 job.boxes = resolved_verdict.boxes
                 return "checked", pixels, job.boxes, job.cost
@@ -489,7 +572,7 @@ class Gate:
                     and job is not self._last
                     and job is not self._last_ready
                 ):
-                    job.original = b""
+                    job.original = None
                     job.analysis = None
                     job.result = None
             released = perf_counter_ns()

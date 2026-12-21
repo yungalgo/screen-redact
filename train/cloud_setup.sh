@@ -48,16 +48,15 @@ fi
 echo "$DET_SHA  $MODELS_DIR/ch_PP-OCRv5_det_mobile.onnx" | sha256sum -c -
 echo "$REC_SHA  $MODELS_DIR/en_PP-OCRv5_rec_mobile.onnx" | sha256sum -c -
 
-echo "==> 3. Generating Dataset v2 (40k train / 4k val / 4k test, with GPU OCR alignment)"
-uv run --python 3.12 python -m datagen.build_dataset \
+echo "==> 3. Generating Stage-A Synthetic Semantic Corpus"
+uv run --python 3.12 python -m datagen.stage_a_corpus \
   --out "$DATA_DIR" \
-  --train 40000 \
-  --val 4000 \
-  --test 4000 \
-  --ocr-align-train 8000 \
-  --ocr-align-eval 1000 \
-  --model-dir "$MODELS_DIR" \
-  --device cuda
+  --nemotron-train 10000 \
+  --nemotron-val 1000 \
+  --nemotron-test 1000 \
+  --dev-train 8000 \
+  --dev-val 1000 \
+  --dev-test 1000
 
 echo "==> 4. Training Ettin-32M + 2D BBox PII classifier"
 uv run --python 3.12 python -m train.train \
@@ -70,9 +69,10 @@ uv run --python 3.12 python -m train.train \
   --pos-weight 8.0 \
   --device cuda
 
-echo "==> 5. Exporting FP32 + FP16 ONNX bundle to $EXPORT_DIR"
+echo "==> 5. Exporting verified GeGLU-safe mixed-FP16 ONNX bundle to $EXPORT_DIR"
 uv run --python 3.12 python -m train.export_onnx \
   --ckpt "$CKPT_DIR" \
-  --out "$EXPORT_DIR"
+  --out "$EXPORT_DIR" \
+  --fp16-only
 
-echo "==> Done! Copy $EXPORT_DIR (ettin_2d_fp16.onnx, tokenizer.json, meta.json) to your Windows streaming PC."
+echo "==> Done! Copy $EXPORT_DIR (ettin_2d.onnx, tokenizer.json, meta.json, SHA256SUMS) to your streaming PC."

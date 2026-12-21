@@ -396,3 +396,20 @@ class BufferTests(unittest.TestCase):
             self.assertTrue(out2.reused)
             self.assertEqual(out3.status, "checked")
             self.assertEqual(out3.bgr, third)
+
+    def test_zero_copy_readonly_ndarray_submit_and_paint(self):
+        arr = np.full((2, 2, 3), 200, dtype=np.uint8)
+        with Gate(lambda _: Masks(((0, 0, 1, 1),)), width=2, height=2, delay_ms=40, fps=30) as gate:
+            gate.submit(arr)
+            self.assertFalse(arr.flags.writeable)
+            gate.submit(arr)  # O(1) identity dedup
+            out0 = gate.take()
+            out1 = gate.take()
+            self.assertEqual(out0.status, "checked")
+            self.assertIsInstance(out0.bgr, np.ndarray)
+            self.assertFalse(out0.bgr.flags.writeable)
+            self.assertEqual(tuple(out0.bgr[0, 0]), (0, 0, 0))
+            self.assertEqual(tuple(out0.bgr[1, 1]), (200, 200, 200))
+            self.assertIs(out1.bgr, out0.bgr)
+            self.assertTrue(out1.reused)
+            self.assertEqual(gate.analyzed, 1)

@@ -109,6 +109,22 @@ _TRUFFLEHOG_HARD_NEGATIVES: tuple[str, ...] = (
     "HeroSection.tsx   4.2 KB   Today at 3:49 PM",
     "CaptureCoordinator.swift   18.4 KB   Yesterday at 11:12 AM",
     "README.md   6.1 KB   Dec 19, 2026",
+    "||| 683 | 2",
+    "1.6K | 11",
+    "457 | 4",
+    "Commercial · gobridge1",
+    "Studio Voice Sample #14 · creator_demo_14",
+    "Damnnnnnnnnnnnnnn! · voice_actor_92",
+    "English · Male · Old · +7",
+    "ScreenRedactGpuBoostOn",
+    "ScreenRedactGpuBoostOff",
+    "GetConsoleScreenBufferInfo",
+    "TensorrtExecutionProvider",
+    "NewScheduledTaskPrincipal",
+    "P2, 1680 MHz, 9501 MHz, 4 %, 104.05 W",
+    "CPU: 0.7%   60.00 / 60.00 FPS",
+    "dev@workstation ~/repos/screen-redact",
+    "MAX_WORKERS=4 PORT=8080 latency=12.4ms 60fps",
 )
 
 

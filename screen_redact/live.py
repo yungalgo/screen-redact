@@ -183,8 +183,7 @@ def stream_dshow(
             last_cap = 0.0
             fast_motion_streak = 0
             static_streak = 0
-            prev_frame = None
-            prev_bytes = None
+            prev_frame: np.ndarray | None = None
             try:
                 while not stopping.is_set():
                     ok, frame = cap.read()
@@ -220,7 +219,6 @@ def stream_dshow(
                         cur_max_pending = fixed_pending
                     if frame.shape != (HEIGHT, WIDTH, 3) or frame.dtype != "uint8":
                         prev_frame = None
-                        prev_bytes = None
                         fast_motion_streak = 0
                         static_streak = 0
                         gate.submit(None)
@@ -232,23 +230,21 @@ def stream_dshow(
                         static_streak += 1
                         if static_streak >= 3:
                             fast_motion_streak = 0
-                        gate.submit(prev_bytes)
-                    elif prev_bytes is not None and gate.pending_work >= cur_max_pending:
+                        gate.submit(prev_frame)
+                    elif prev_frame is not None and gate.pending_work >= cur_max_pending:
                         # Worker already has a distinct frame queued; hold the last ALREADY-VERIFIED
                         # frame for 1 tick instead of piling onto the unfinished in-flight job.
                         capture_stats["held_repeat"] += 1
                         static_streak = 0
                         gate.submit_hold()
                     else:
-                        prev_bytes = frame.tobytes()
-                        prev_frame = np.frombuffer(prev_bytes, np.uint8).reshape(
-                            HEIGHT, WIDTH, 3
-                        )
+                        prev_frame = np.ascontiguousarray(frame.copy())
+                        prev_frame.flags.writeable = False
                         capture_stats["submitted_new"] += 1
                         static_streak = 0
                         if adaptive_pending and last_ms < 16.0:
                             fast_motion_streak += 1
-                        gate.submit(prev_bytes)
+                        gate.submit(prev_frame)
             except Exception as exc:  # noqa: BLE001 — surface capture failure type and black out
                 errors.put(type(exc).__name__)
             finally:
@@ -262,7 +258,11 @@ def stream_dshow(
             window_costs_ms: list[float] = []
             for packet in gate:
                 if debug_overlay and packet.status in ("checked", "held"):
-                    arr = np.frombuffer(packet.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
+                    arr = (
+                        packet.bgr
+                        if isinstance(packet.bgr, np.ndarray)
+                        else np.frombuffer(packet.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
+                    )
                     dbg_lines, dbg_spans, dbg_stats = scanner.debug_snapshot(packet.boxes)
                     annotated = render_debug_overlay(
                         arr,
@@ -274,6 +274,7 @@ def stream_dshow(
                         late_count=counts["late"] + counts["overload"],
                         held_repeats=capture_stats["held_repeat"] + counts["held"],
                     )
+                    annotated.flags.writeable = False
                     packet = Output(
                         packet.sequence,
                         packet.captured_ns,
@@ -281,7 +282,7 @@ def stream_dshow(
                         packet.released_ns,
                         packet.status,
                         packet.boxes,
-                        annotated.tobytes(),
+                        annotated,
                         packet.analysis_ns,
                         False,
                     )

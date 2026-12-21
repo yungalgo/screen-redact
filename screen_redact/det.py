@@ -1,9 +1,9 @@
 """Stage 1: Native 1:1 4x4 dirty-tile neural text-line detector (PP-OCRv5_det_mobile).
 
 On CUDA with TensorRT 10.x, runs a single cached dynamic uint8-input FP16 TensorRT engine
-(`tile1..tile4` native 1:1 in 1.7-4.5ms, `1920x1088` cold switch in 6.1ms, `1280x736`
-sustained 60 FPS video in 2.9ms). Gracefully falls back to fixed-shape CUDA Graphs if
-TensorRT runtime libraries are not installed.
+(`tile1..tile4` native 1:1 in 1.3-3.3ms, `1920x1088` cold switch in 5.5ms, `1280x736`
+sustained 60 FPS video in 2.5ms). Gracefully falls back to standard CUDA/CPU ONNX Runtime
+if TensorRT runtime libraries are not installed.
 """
 
 from __future__ import annotations
@@ -72,52 +72,6 @@ def merge_overlapping_regions(boxes: list[Region]) -> list[Region]:
         if not changed:
             break
     return current
-
-
-class _DetGraph:
-    """Fixed-shape uint8-input CUDA Graph runner for PP-OCRv5_det_mobile."""
-
-    def __init__(self, ort, raw_model: bytes, batch: int, height: int, width: int):
-        from .compact import specialize_det_u8
-
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = 1
-        opts.inter_op_num_threads = 1
-        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-        spec = specialize_det_u8(raw_model, batch, height, width)
-        self.session = ort.InferenceSession(
-            spec,
-            opts,
-            providers=[
-                (
-                    "CUDAExecutionProvider",
-                    {
-                        "cudnn_conv_algo_search": "EXHAUSTIVE",
-                        "enable_cuda_graph": "1",
-                    },
-                )
-            ],
-        )
-        self.session.disable_fallback()
-        if self.session.get_providers()[0] != "CUDAExecutionProvider":
-            raise RuntimeError("GPU CUDA-Graph session unavailable for text detector")
-        self.shape = (batch, height, width, 3)
-        self.value = ort.OrtValue.ortvalue_from_shape_and_type(
-            self.shape, np.uint8, "cuda", 0
-        )
-        self.binding = self.session.io_binding()
-        self.binding.bind_ortvalue_input(self.session.get_inputs()[0].name, self.value)
-        self.binding.bind_output(self.session.get_outputs()[0].name, "cuda", 0)
-
-    def run(self, bgr_u8: np.ndarray) -> np.ndarray:
-        if bgr_u8.shape != self.shape or bgr_u8.dtype != np.uint8:
-            raise RuntimeError(f"Unexpected detector graph input {bgr_u8.shape}/{bgr_u8.dtype}")
-        if not bgr_u8.flags.c_contiguous:
-            bgr_u8 = np.ascontiguousarray(bgr_u8)
-        self.value.update_inplace(bgr_u8)
-        self.session.run_with_iobinding(self.binding)
-        self.binding.synchronize_outputs()
-        return self.binding.copy_outputs_to_cpu()[0]
 
 
 class _DetTrt:
@@ -207,11 +161,6 @@ class Detector:
 
         self.any_session = ort.InferenceSession(data, opts, providers=providers)
         self._trt: _DetTrt | None = None
-        self.tile1_graph: _DetGraph | None = None
-        self.tile2_graph: _DetGraph | None = None
-        self.tile4_graph: _DetGraph | None = None
-        self.full_graph: _DetGraph | None = None
-        self.motion_graph: _DetGraph | None = None
         self._tile_buf = np.empty((4, _TILE_H, _TILE_W, 3), dtype=np.uint8)
         # Pre-allocated half-resolution (1280x720) ping-pong buffers for 0.7ms AVX2 dirty-tile
         # detection (24-47x faster than full-res 1D threshold/countNonZero, zero copy on swap,
@@ -231,12 +180,6 @@ class Detector:
 
             if trt_available(ort):
                 self._trt = _DetTrt(ort, data, model)
-            else:
-                self.tile1_graph = _DetGraph(ort, data, 1, _TILE_H, _TILE_W)
-                self.tile2_graph = _DetGraph(ort, data, 2, _TILE_H, _TILE_W)
-                self.tile4_graph = _DetGraph(ort, data, 4, _TILE_H, _TILE_W)
-                self.full_graph = _DetGraph(ort, data, 1, _FULL_H, _FULL_W)
-                self.motion_graph = _DetGraph(ort, data, 1, _MOTION_H, _MOTION_W)
 
         self.input_name = self.any_session.get_inputs()[0].name
         self.thresh = thresh
@@ -273,22 +216,6 @@ class Detector:
             self._prev_half.fill(0)
             self._diff_half.fill(0)
             self._mask_half.fill(0)
-        elif self.device == "cuda":
-            assert self.tile1_graph is not None
-            assert self.tile2_graph is not None
-            assert self.tile4_graph is not None
-            assert self.full_graph is not None
-            assert self.motion_graph is not None
-            for g in (
-                self.tile1_graph,
-                self.tile2_graph,
-                self.tile4_graph,
-                self.full_graph,
-                self.motion_graph,
-            ):
-                z = np.zeros(g.shape, dtype=np.uint8)
-                g.run(z)
-                g.run(z)  # second run captures & verifies CUDA graph replay
         else:
             self.any_session.run(
                 None, {self.input_name: np.zeros((1, 3, _TILE_H, _TILE_W), dtype=np.float32)}
@@ -327,13 +254,25 @@ class Detector:
     ) -> list[Region]:
         pred = prob_map[:height, :width]
         mask = (pred > self.thresh).view(np.uint8)
-        mask = cv2.dilate(mask, _DILATION_HORIZ if horizontal_only else _DILATION_KERNEL)
-        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        rx0, ry0, rw0, rh0 = cv2.boundingRect(mask)
+        if rw0 == 0 or rh0 == 0:
+            return []
+        ax0 = max(0, rx0 - 2)
+        ay0 = max(0, ry0 - 2)
+        ax1 = min(width, rx0 + rw0 + 2)
+        ay1 = min(height, ry0 + rh0 + 2)
+        sub_mask = cv2.dilate(
+            mask[ay0:ay1, ax0:ax1],
+            _DILATION_HORIZ if horizontal_only else _DILATION_KERNEL,
+        )
+        contours, _ = cv2.findContours(sub_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         boxes: list[Region] = []
         for cnt in contours[:1000]:
-            x, y, w, h = cv2.boundingRect(cnt)
+            cx, cy, w, h = cv2.boundingRect(cnt)
             if w < 4 or h < 4:
                 continue
+            x = ax0 + cx
+            y = ay0 + cy
             if w > 6 and h > 6:
                 score = float(pred[y : y + h : 2, x : x + w : 2].mean())
             else:
@@ -364,7 +303,7 @@ class Detector:
         hx1, hy1 = (tx + tw) // 2, (ty + th) // 2
         self._prev_half[hy0:hy1, hx0:hx1] = self._cur_half[hy0:hy1, hx0:hx1]
 
-    def _detect_tiles(self, tile_views: list[np.ndarray], indices: list[int]):
+    def _detect_tiles(self, bgr: np.ndarray, indices: list[int]):
         if self._trt is not None:
             i = 0
             while i < len(indices):
@@ -372,7 +311,8 @@ class Detector:
                 take = len(chunk)
                 batch = self._tile_buf[:take]
                 for slot, idx in enumerate(chunk):
-                    batch[slot] = tile_views[idx]
+                    tx, ty, tw, th = _TILES_1440P[idx]
+                    batch[slot] = bgr[ty : ty + th, tx : tx + tw]
                 out = self._trt.run(batch)
                 for slot, idx in enumerate(chunk):
                     tx, ty, tw, th = _TILES_1440P[idx]
@@ -385,67 +325,22 @@ class Detector:
                 i += take
             return
 
-        i = 0
-        while i < len(indices):
-            rem = len(indices) - i
-            if rem >= 4 and self.tile4_graph is not None:
-                chunk = indices[i : i + 4]
-                batch = self._tile_buf[:4]
-                for slot, idx in enumerate(chunk):
-                    batch[slot] = tile_views[idx]
-                out = self.tile4_graph.run(batch)
-                for slot, idx in enumerate(chunk):
-                    tx, ty, tw, th = _TILES_1440P[idx]
-                    self._tile_boxes[idx] = self._postprocess(
-                        out[slot, 0], tw, th, ox=tx, oy=ty
-                    )
-                    self._lowres_tiles.discard(idx)
-                    self._update_prev_half_tile(tx, ty, tw, th)
-                self.tiles_run += 4
-                i += 4
-            elif rem >= 2 and self.tile2_graph is not None:
-                a, b = indices[i], indices[i + 1]
-                batch = self._tile_buf[:2]
-                batch[0] = tile_views[a]
-                batch[1] = tile_views[b]
-                out = self.tile2_graph.run(batch)
-                for slot, idx in enumerate((a, b)):
-                    tx, ty, tw, th = _TILES_1440P[idx]
-                    self._tile_boxes[idx] = self._postprocess(
-                        out[slot, 0], tw, th, ox=tx, oy=ty
-                    )
-                    self._update_prev_half_tile(tx, ty, tw, th)
-                self.tiles_run += 2
-                i += 2
-            elif self.tile1_graph is not None:
-                idx = indices[i]
-                tx, ty, tw, th = _TILES_1440P[idx]
-                batch = self._tile_buf[:1]
-                batch[0] = tile_views[idx]
-                out = self.tile1_graph.run(batch)
-                self._tile_boxes[idx] = self._postprocess(
-                    out[0, 0], tw, th, ox=tx, oy=ty
-                )
-                self._update_prev_half_tile(tx, ty, tw, th)
-                self.tiles_run += 1
-                i += 1
-            else:
-                idx = indices[i]
-                tx, ty, tw, th = _TILES_1440P[idx]
-                blob = cv2.dnn.blobFromImage(
-                    tile_views[idx],
-                    scalefactor=1.0 / 127.5,
-                    mean=(127.5, 127.5, 127.5),
-                    swapRB=False,
-                    crop=False,
-                )
-                (out,) = self.any_session.run(None, {self.input_name: blob})
-                self._tile_boxes[idx] = self._postprocess(
-                    out[0, 0], tw, th, ox=tx, oy=ty
-                )
-                self._update_prev_half_tile(tx, ty, tw, th)
-                self.tiles_run += 1
-                i += 1
+        for idx in indices:
+            tx, ty, tw, th = _TILES_1440P[idx]
+            blob = cv2.dnn.blobFromImage(
+                bgr[ty : ty + th, tx : tx + tw],
+                scalefactor=1.0 / 127.5,
+                mean=(127.5, 127.5, 127.5),
+                swapRB=False,
+                crop=False,
+            )
+            (out,) = self.any_session.run(None, {self.input_name: blob})
+            self._tile_boxes[idx] = self._postprocess(
+                out[0, 0], tw, th, ox=tx, oy=ty
+            )
+            self._lowres_tiles.discard(idx)
+            self._update_prev_half_tile(tx, ty, tw, th)
+            self.tiles_run += 1
 
     def __call__(self, bgr: np.ndarray) -> list[Region]:
         h, w = bgr.shape[:2]
@@ -508,27 +403,17 @@ class Detector:
                     small = cv2.resize(bgr, (fw, fh), interpolation=cv2.INTER_LINEAR)
                     out = self._trt.run(small[None])
             else:
-                use_motion = self._full_motion_streak >= 10 and self.motion_graph is not None
                 self._full_motion_streak += 1
-                if use_motion:
-                    self._motion_buf[:720] = self._cur_half
-                    assert self.motion_graph is not None
-                    out = self.motion_graph.run(self._motion_buf[None])
-                    fw, fh = 1280, 720
-                else:
-                    fw, fh = _FULL_W, _FULL_H
-                    small = cv2.resize(bgr, (fw, fh), interpolation=cv2.INTER_LINEAR)
-                    if self.full_graph is not None:
-                        out = self.full_graph.run(small[None])
-                    else:
-                        tensor = cv2.dnn.blobFromImage(
-                            small,
-                            scalefactor=1.0 / 127.5,
-                            mean=(127.5, 127.5, 127.5),
-                            swapRB=False,
-                            crop=False,
-                        )
-                        (out,) = self.any_session.run(None, {self.input_name: tensor})
+                fw, fh = _FULL_W, _FULL_H
+                small = cv2.resize(bgr, (fw, fh), interpolation=cv2.INTER_LINEAR)
+                tensor = cv2.dnn.blobFromImage(
+                    small,
+                    scalefactor=1.0 / 127.5,
+                    mean=(127.5, 127.5, 127.5),
+                    swapRB=False,
+                    crop=False,
+                )
+                (out,) = self.any_session.run(None, {self.input_name: tensor})
             sx = w / float(fw)
             sy = h / float(fh)
             raw_boxes = self._postprocess(
@@ -600,8 +485,7 @@ class Detector:
                 run_indices.extend(extra[:budget])
                 self.last_dirty_rects = [Region(*_TILES_1440P[idx]) for idx in run_indices]
         if run_indices:
-            tile_views = [bgr[ty : ty + th, tx : tx + tw] for tx, ty, tw, th in _TILES_1440P]
-            self._detect_tiles(tile_views, run_indices)
+            self._detect_tiles(bgr, run_indices)
 
         combined = []
         for idx in range(len(_TILES_1440P)):

@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer
 
@@ -179,6 +180,21 @@ def train(args: argparse.Namespace):
             attn_implementation="sdpa" if device.type == "cuda" else "eager",
         ).to(device)
 
+    teacher: Ettin2DForPII | None = None
+    if args.teacher is not None:
+        print(
+            f"Loading distillation teacher from {args.teacher} "
+            f"(alpha={args.distill_alpha}, T={args.distill_temp})..."
+        )
+        teacher, _ = Ettin2DForPII.load_checkpoint(
+            args.teacher,
+            attn_implementation="sdpa" if device.type == "cuda" else "eager",
+            map_location="cpu",
+        )
+        teacher = teacher.to(device).eval()
+        for p in teacher.parameters():
+            p.requires_grad_(False)
+
     train_paths = [args.data / "train.jsonl", *args.extra_train]
     train_ds = ScreenPIIDataset(
         train_paths,
@@ -253,13 +269,31 @@ def train(args: argparse.Namespace):
 
             with torch.autocast(device_type=device.type, dtype=amp_dtype, enabled=(device.type == "cuda")):
                 logits = model(ids, mask, boxes)
-                loss = recall_weighted_focal_bce(
+                gt_loss = recall_weighted_focal_bce(
                     logits,
                     labels,
                     pos_weight=args.pos_weight,
                     gamma=args.focal_gamma,
                     sample_weights=s_weights,
-                ) / args.grad_accum
+                )
+                if teacher is not None and args.distill_alpha > 0.0:
+                    with torch.no_grad():
+                        t_logits = teacher(ids, mask, boxes)
+                    valid = labels >= 0
+                    if valid.any():
+                        temp = float(args.distill_temp)
+                        t_probs = torch.sigmoid(t_logits[valid].float() / temp)
+                        kd_loss = F.binary_cross_entropy_with_logits(
+                            logits[valid].float() / temp,
+                            t_probs,
+                        ) * (temp * temp)
+                        loss = (
+                            (1.0 - args.distill_alpha) * gt_loss + args.distill_alpha * kd_loss
+                        ) / args.grad_accum
+                    else:
+                        loss = gt_loss / args.grad_accum
+                else:
+                    loss = gt_loss / args.grad_accum
 
             scaler.scale(loss).backward()
             running_loss += float(loss.item()) * args.grad_accum
@@ -335,6 +369,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="Checkpoint output directory")
     parser.add_argument("--backbone", type=str, default=DEFAULT_BACKBONE)
     parser.add_argument("--resume", type=Path, default=None, help="Optional checkpoint dir to fine-tune from")
+    parser.add_argument("--teacher", type=Path, default=None, help="Optional larger teacher checkpoint dir for knowledge distillation")
+    parser.add_argument("--distill-alpha", type=float, default=0.4, help="Weight on teacher KD loss (0..1)")
+    parser.add_argument("--distill-temp", type=float, default=2.0, help="Distillation temperature")
     parser.add_argument("--extra-train", type=Path, action="append", default=[], help="Extra JSONL files (e.g. mined hard negatives or Stage A replay)")
     parser.add_argument("--epochs", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8)

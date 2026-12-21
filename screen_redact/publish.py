@@ -194,7 +194,11 @@ class Publisher:
         if self._previous is output.bgr:
             self._write(repeated=True)
             return
-        frame = np.frombuffer(output.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
+        frame = (
+            output.bgr
+            if isinstance(output.bgr, np.ndarray)
+            else np.frombuffer(output.bgr, np.uint8).reshape(HEIGHT, WIDTH, 3)
+        )
         cv2.cvtColor(frame, cv2.COLOR_BGR2BGRA, dst=self._staging)
         self._write()
         self._previous = output.bgr

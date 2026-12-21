@@ -220,7 +220,6 @@ class ScreenRedactor:
         require_classifier: bool = False,
         blocklist_path: str | Path | None = None,
         classifier_threshold: float | None = None,
-        hold_frames: int = 3,
         fixed_rec: bool = True,
     ):
         root = Path(model_dir)
@@ -253,13 +252,9 @@ class ScreenRedactor:
             bridge_radius=2,
         )
         self._frame_seq = 0
-        self._hold_frames = max(0, int(hold_frames))
-        self._held: dict[Box, int] = {}
         self._hover_lock = Lock()
         self._hover_refs: dict[Box, tuple[np.ndarray, np.ndarray, int]] = {}
         self._hover_epoch = 0
-        self._last_text_sig: tuple[tuple[int, int, int, int, str], ...] | None = None
-        self._last_cls_spans: list[TextSpan] = []
         self.last_stats: dict[str, float | int] = {}
         self.last_ordered: list[OcrLine] = []
         self.last_spans: list[TextSpan] = []
@@ -275,12 +270,9 @@ class ScreenRedactor:
             self.classifier.reset()
         self.ledger.reset()
         self._frame_seq = 0
-        self._held.clear()
         with self._hover_lock:
             self._hover_refs.clear()
             self._hover_epoch += 1
-        self._last_text_sig = None
-        self._last_cls_spans = []
         self.last_stats = {}
         self.last_ordered = []
         self.last_spans = []
@@ -431,23 +423,7 @@ class ScreenRedactor:
         ):
             raise ValueError("No readable text on a nonuniform image")
 
-        decision = spans_to_masks(ordered, spans, width, height)
-        # Never leave stale ghost boxes behind during scrolling/window movement (dirty_tiles >= 4);
-        # keep brief anti-blink hold only for static / minor local motion (dirty_tiles <= 3).
-        if self._hold_frames <= 0 or self.detector.last_dirty_tiles >= 4:
-            self._held.clear()
-            final = decision
-        else:
-            kept: dict[Box, int] = {}
-            for box, ttl in self._held.items():
-                x, y, w, h = box
-                if ttl > 1 and 0 <= x < x + w <= width and 0 <= y < y + h <= height:
-                    kept[box] = ttl - 1
-            for box in decision.boxes:
-                kept[box] = self._hold_frames
-            self._held = kept
-            final = Masks(tuple(sorted(kept)))
-
+        final = spans_to_masks(ordered, spans, width, height)
         self._debug_history[final.boxes] = (ordered, spans, dict(self.last_stats))
         while len(self._debug_history) > 64:
             self._debug_history.popitem(last=False)

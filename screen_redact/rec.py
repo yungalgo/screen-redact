@@ -19,15 +19,9 @@ from .types import CharSpan, OcrLine, Region
 REC_MODEL = "en_PP-OCRv5_rec_mobile.onnx"
 REC_SHA256 = "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"
 
-_LEVELS = (
-    (np.arange(256, dtype=np.float32) * (1 / 127.5) - 1)
-    .astype(np.float16)
-    .view(np.int16)
-)
-
 
 _TRT_ROWS = 64
-_TRT_WIDTHS = (320, 640, 1024)
+_TRT_WIDTHS = (160, 320, 640, 1024)
 
 
 class _RecTrt:
@@ -69,7 +63,7 @@ class _RecTrt:
         self.output_names = [o.name for o in self.session.get_outputs()]
 
     def prime(self):
-        for b, w in ((1, 320), (32, 320), (64, 320), (32, 640), (16, 1024)):
+        for b, w in ((1, 160), (32, 160), (1, 320), (32, 320), (64, 320), (32, 640), (16, 1024)):
             self.run(np.full((b, 48, w, 3), 128, dtype=np.uint8))
 
     def run(self, batch_u8: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -122,34 +116,25 @@ class Recognizer:
 
         self.device = device
         self.noise_tol = noise_tol
-        self.fixed = None
         self._trt: _RecTrt | None = None
         self._u8_bufs: dict[int, np.ndarray] = {}
 
         if device == "cuda":
             if "CUDAExecutionProvider" not in ort.get_available_providers():
                 raise RuntimeError("CUDA is required for live recognizer")
-            if fixed:
-                from .trt import trt_available
+            from .trt import trt_available
 
-                if trt_available(ort):
-                    self._trt = _RecTrt(ort, data, model)
-                    classes = self._trt.classes
-                    chars = self._trt.meta.custom_metadata_map["character"].splitlines()
-                    self.rows, self.widths = _TRT_ROWS, _TRT_WIDTHS
-                    self._u8_bufs = {
-                        w: np.full((_TRT_ROWS, 48, w, 3), 128, dtype=np.uint8)
-                        for w in _TRT_WIDTHS
-                    }
-                else:
-                    from .cuda import ROWS, WIDTHS, Reader
-
-                    self.fixed = Reader(ort, data)
-                    classes = self.fixed.classes
-                    chars = self.fixed.meta.custom_metadata_map["character"].splitlines()
-                    self.rows, self.widths = ROWS, WIDTHS
+            if fixed and trt_available(ort):
+                self._trt = _RecTrt(ort, data, model)
+                classes = self._trt.classes
+                chars = self._trt.meta.custom_metadata_map["character"].splitlines()
+                self.rows, self.widths = _TRT_ROWS, _TRT_WIDTHS
+                self._u8_bufs = {
+                    w: np.full((_TRT_ROWS, 48, w, 3), 128, dtype=np.uint8)
+                    for w in _TRT_WIDTHS
+                }
             else:
-                self.rows, self.widths = 16, (128, 320, 640, 1024)
+                self.rows, self.widths = 16, (160, 320, 640, 1024)
                 opts = ort.SessionOptions()
                 opts.intra_op_num_threads = 1
                 opts.inter_op_num_threads = 1
@@ -313,8 +298,6 @@ class Recognizer:
     def prime(self):
         if self._trt is not None:
             self._trt.prime()
-        elif self.fixed is not None:
-            self.fixed.prime()
         else:
             self.session.run(
                 None, {self.name: np.zeros((1, 3, 48, self.widths[0]), dtype=np.float32)}
@@ -342,10 +325,7 @@ class Recognizer:
             if best.shape[1] < 1 or best.min() < 0 or best.max() >= len(self.vocab):
                 raise ValueError("Invalid character index")
         else:
-            batch = np.zeros(
-                (len(images), 3, 48, bucket_width),
-                np.float16 if self.fixed is not None else np.float32,
-            )
+            batch = np.zeros((len(images), 3, 48, bucket_width), np.float32)
             for i, crop in enumerate(images):
                 h, w = crop.shape[:2]
                 scaled = min(bucket_width, max(1, round(48 * w / h)))
@@ -354,28 +334,19 @@ class Recognizer:
                 rz = cv2.resize(crop, (scaled, 48), interpolation=cv2.INTER_LINEAR)
                 if float(rz[::4, ::4, 1].mean()) < 125.0:
                     cv2.bitwise_not(rz, dst=rz)
-                if self.fixed is not None:
-                    tensor = cv2.LUT(rz, _LEVELS).view(np.float16)
-                    batch[i, :, :, :scaled] = tensor.transpose(2, 0, 1)
-                else:
-                    batch[i, :, :, :scaled] = rz.transpose(2, 0, 1)
-                    batch[i, :, :, :scaled] *= 1.0 / 127.5
-                    batch[i, :, :, :scaled] -= 1.0
+                batch[i, :, :, :scaled] = rz.transpose(2, 0, 1)
+                batch[i, :, :, :scaled] *= 1.0 / 127.5
+                batch[i, :, :, :scaled] -= 1.0
 
-            if self.fixed is not None:
-                score, best = self.fixed.run(batch)
-                if best.shape[1] < 1 or best.min() < 0 or best.max() >= len(self.vocab):
-                    raise ValueError("Invalid character index")
-            else:
-                (result,) = self.session.run(None, {self.name: batch})
-                if (
-                    result.ndim != 3
-                    or len(result) != len(images)
-                    or result.shape[-1] != len(self.vocab)
-                ):
-                    raise RuntimeError("Unexpected recognizer output shape")
-                best = np.argmax(result, axis=2)
-                score = np.take_along_axis(result, best[:, :, None], axis=2)[:, :, 0]
+            (result,) = self.session.run(None, {self.name: batch})
+            if (
+                result.ndim != 3
+                or len(result) != len(images)
+                or result.shape[-1] != len(self.vocab)
+            ):
+                raise RuntimeError("Unexpected recognizer output shape")
+            best = np.argmax(result, axis=2)
+            score = np.take_along_axis(result, best[:, :, None], axis=2)[:, :, 0]
 
         if not np.isfinite(score).all():
             raise RuntimeError("Non-finite recognizer confidence")

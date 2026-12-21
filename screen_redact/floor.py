@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 
 from .types import OcrLine, TextSpan
@@ -122,6 +123,67 @@ def load_blocklist(path: str | Path | None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(terms))
 
 
+@lru_cache(maxsize=4096)
+def _scan_line_floor_cached(
+    text: str,
+    blocklist: tuple[str, ...],
+    redact_home_paths: bool,
+) -> tuple[tuple[int, int, str], ...]:
+    """Cached pure-regex deterministic floor scan for a single line of text."""
+    hits: list[tuple[int, int, str]] = []
+
+    if _PEM_HEADER_RE.search(text):
+        hits.append((0, len(text), "floor:pem_header"))
+
+    for m in _SECRET_PREFIX_RE.finditer(text):
+        hits.append((m.start(), m.end(), "floor:secret_prefix"))
+
+    for m in _URI_CRED_RE.finditer(text):
+        hits.append((m.start(1), m.end(1), "floor:uri_secret"))
+
+    for m in _AUTH_HEADER_RE.finditer(text):
+        hits.append((m.start(1), m.end(1), "floor:auth_header"))
+
+    for m in _PASSWORD_INLINE_RE.finditer(text):
+        val = m.group(1)
+        # Skip obvious code placeholders like `""`, `None`, `os.environ[...]`, `process.env...`
+        low = val.lower()
+        if low in {"none", "null", "true", "false", "undefined", "str", "string"}:
+            continue
+        if low.startswith(("os.", "env.", "process.env", "config.", "settings.", "self.", "$")):
+            continue
+        hits.append((m.start(1), m.end(1), "floor:password"))
+
+    for m in _EMAIL_RE.finditer(text):
+        hits.append((m.start(1), m.end(1), "floor:email"))
+
+    if redact_home_paths:
+        for m in _HOME_PATH_USER_RE.finditer(text):
+            user = m.group(1)
+            if user.casefold() not in _SAFE_HOME_USERS:
+                hits.append((m.start(1), m.end(1), "floor:home_user"))
+
+    for m in _CARD_CANDIDATE_RE.finditer(text):
+        raw = m.group(0).strip(" -")
+        digits = "".join(ch for ch in raw if ch.isdigit())
+        if luhn_valid(digits):
+            start = m.start() + m.group(0).find(raw)
+            hits.append((start, start + len(raw), "floor:card"))
+
+    if blocklist:
+        folded = text.casefold()
+        for term in blocklist:
+            pos = 0
+            while True:
+                idx = folded.find(term, pos)
+                if idx == -1:
+                    break
+                hits.append((idx, idx + len(term), "blocklist"))
+                pos = idx + len(term)
+
+    return tuple(hits)
+
+
 def scan_line_floor(
     line_index: int,
     text: str,
@@ -132,59 +194,11 @@ def scan_line_floor(
     """Return unambiguous deterministic PII/secret spans on a single OCR line."""
     if not text:
         return []
-
-    spans: list[TextSpan] = []
-
-    if _PEM_HEADER_RE.search(text):
-        spans.append(TextSpan(line_index, 0, len(text), "floor:pem_header", 1.0))
-
-    for m in _SECRET_PREFIX_RE.finditer(text):
-        spans.append(TextSpan(line_index, m.start(), m.end(), "floor:secret_prefix", 1.0))
-
-    for m in _URI_CRED_RE.finditer(text):
-        spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:uri_secret", 1.0))
-
-    for m in _AUTH_HEADER_RE.finditer(text):
-        spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:auth_header", 1.0))
-
-    for m in _PASSWORD_INLINE_RE.finditer(text):
-        val = m.group(1)
-        # Skip obvious code placeholders like `""`, `None`, `os.environ[...]`, `process.env...`
-        low = val.lower()
-        if low in {"none", "null", "true", "false", "undefined", "str", "string"}:
-            continue
-        if low.startswith(("os.", "env.", "process.env", "config.", "settings.", "self.", "$")):
-            continue
-        spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:password", 1.0))
-
-    for m in _EMAIL_RE.finditer(text):
-        spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:email", 1.0))
-
-    if redact_home_paths:
-        for m in _HOME_PATH_USER_RE.finditer(text):
-            user = m.group(1)
-            if user.casefold() not in _SAFE_HOME_USERS:
-                spans.append(TextSpan(line_index, m.start(1), m.end(1), "floor:home_user", 1.0))
-
-    for m in _CARD_CANDIDATE_RE.finditer(text):
-        raw = m.group(0).strip(" -")
-        digits = "".join(ch for ch in raw if ch.isdigit())
-        if luhn_valid(digits):
-            start = m.start() + m.group(0).find(raw)
-            spans.append(TextSpan(line_index, start, start + len(raw), "floor:card", 1.0))
-
-    if blocklist:
-        folded = text.casefold()
-        for term in blocklist:
-            pos = 0
-            while True:
-                idx = folded.find(term, pos)
-                if idx == -1:
-                    break
-                spans.append(TextSpan(line_index, idx, idx + len(term), "blocklist", 1.0))
-                pos = idx + len(term)
-
-    return spans
+    bl = blocklist if type(blocklist) is tuple else tuple(blocklist)
+    cached = _scan_line_floor_cached(text, bl, redact_home_paths)
+    if not cached:
+        return []
+    return [TextSpan(line_index, s, e, src, 1.0) for s, e, src in cached]
 
 
 def scan_screen_floor(

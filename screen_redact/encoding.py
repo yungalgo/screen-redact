@@ -7,14 +7,20 @@ eliminates train/serve skew.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from weakref import WeakKeyDictionary
 
 import numpy as np
 
 from .types import OcrLine, TextSpan
 
 DEFAULT_BUCKETS = (128, 192, 256, 384, 512, 640, 768, 1024)
+_LINE_TOK_CACHE: WeakKeyDictionary[
+    object, OrderedDict[str, tuple[tuple[int, ...], tuple[tuple[int, int], ...]]]
+] = WeakKeyDictionary()
+_LINE_TOK_CACHE_MAX = 2048
 
 # Delimiters that boundary-expansion must never cross (so `API_KEY=secret` masks `secret`, not `API_KEY=`).
 _STOP_CHARS = frozenset(" \t\r\n=:;,()[]{}<>\"'`|")
@@ -130,18 +136,56 @@ def encode_screen_lines(
         )
 
     texts = [ln.text for _, ln in non_empty]
-    if hasattr(fast, "encode_batch"):
-        encs = fast.encode_batch(texts, add_special_tokens=False)
+    tok_cache = None
+    try:
+        tok_cache = _LINE_TOK_CACHE.get(fast)
+        if tok_cache is None:
+            tok_cache = OrderedDict()
+            _LINE_TOK_CACHE[fast] = tok_cache
+    except TypeError:
+        tok_cache = None
+
+    if tok_cache is not None:
+        encoded_pairs: list[tuple[tuple[int, ...], tuple[tuple[int, int], ...]] | None] = [
+            None
+        ] * len(texts)
+        miss_positions: list[int] = []
+        miss_texts: list[str] = []
+        for pos_i, txt in enumerate(texts):
+            hit = tok_cache.get(txt)
+            if hit is not None:
+                tok_cache.move_to_end(txt)
+                encoded_pairs[pos_i] = hit
+            else:
+                miss_positions.append(pos_i)
+                miss_texts.append(txt)
+        if miss_texts:
+            if hasattr(fast, "encode_batch"):
+                miss_encs = fast.encode_batch(miss_texts, add_special_tokens=False)
+            else:
+                miss_encs = [fast.encode(t, add_special_tokens=False) for t in miss_texts]
+            for pos_i, txt, enc in zip(miss_positions, miss_texts, miss_encs, strict=True):
+                pair = (tuple(enc.ids), tuple(enc.offsets))
+                encoded_pairs[pos_i] = pair
+                tok_cache[txt] = pair
+            while len(tok_cache) > _LINE_TOK_CACHE_MAX:
+                tok_cache.popitem(last=False)
+        enc_seq = encoded_pairs
     else:
-        encs = [fast.encode(t, add_special_tokens=False) for t in texts]
+        if hasattr(fast, "encode_batch"):
+            encs = fast.encode_batch(texts, add_special_tokens=False)
+        else:
+            encs = [fast.encode(t, add_special_tokens=False) for t in texts]
+        enc_seq = [(tuple(e.ids), tuple(e.offsets)) for e in encs]
 
     sw_inv = 1000.0 / max(1, screen_w)
     sh_inv = 1000.0 / max(1, screen_h)
     nl_id = sids.newline_id
     non_empty_seen = False
 
-    for (line_idx, line), enc in zip(non_empty, encs, strict=True):
-        ids = enc.ids
+    for (line_idx, line), pair in zip(non_empty, enc_seq, strict=True):
+        assert pair is not None
+        ids, offsets = pair
         if not ids:
             continue
 
@@ -174,7 +218,7 @@ def encode_screen_lines(
         rright = r.right
         rw_div_n = (r.w / n_chars) if n_chars > 0 else 0.0
 
-        for tid, (c0, c1) in zip(ids, enc.offsets, strict=True):
+        for tid, (c0, c1) in zip(ids, offsets, strict=True):
             if has_spans and 0 <= c0 < c1 <= n_chars:
                 px0 = cspans[c0].x0
                 px1 = cspans[c1 - 1].x1

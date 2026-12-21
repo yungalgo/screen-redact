@@ -274,12 +274,12 @@ class Ettin2DClassifier:
                 min_l = min(self.buckets)
                 max_l = max(self.buckets)
                 opt_l = min(max_l, max(min_l, 512))
-                cache = trt_cache_dir(onnx_path, f"ettin_fp16_v2_{min_l}_{max_l}")
+                cache = trt_cache_dir(onnx_path, f"ettin_fp16_b6_{min_l}_{max_l}")
                 trt_opts = trt_provider_options(
                     cache,
                     min_shapes=f"input_ids:1x{min_l},attention_mask:1x{min_l},bboxes:1x{min_l}x6",
-                    opt_shapes=f"input_ids:1x{opt_l},attention_mask:1x{opt_l},bboxes:1x{opt_l}x6",
-                    max_shapes=f"input_ids:1x{max_l},attention_mask:1x{max_l},bboxes:1x{max_l}x6",
+                    opt_shapes=f"input_ids:2x{opt_l},attention_mask:2x{opt_l},bboxes:2x{opt_l}x6",
+                    max_shapes=f"input_ids:6x{max_l},attention_mask:6x{max_l},bboxes:6x{max_l}x6",
                     fp16=True,
                     opt_level=2,
                     workspace_mb=4096,
@@ -318,7 +318,7 @@ class Ettin2DClassifier:
         self.last_panes_cached = 0
 
     def prime(self):
-        """Warm all bucketed sequence lengths before capture starts."""
+        """Warm all bucketed sequence lengths (and batched multi-pane shapes) before capture."""
         for length in self.buckets:
             ids = np.full((1, length), self.special_ids.pad_id, dtype=np.int64)
             ids[0, 0] = self.special_ids.cls_id
@@ -334,6 +334,69 @@ class Ettin2DClassifier:
                     "bboxes": boxes,
                 },
             )
+        if self.device == "cuda":
+            for b, length in ((2, min(512, max(self.buckets))), (4, min(640, max(self.buckets)))):
+                ids = np.full((b, length), self.special_ids.pad_id, dtype=np.int64)
+                ids[:, 0] = self.special_ids.cls_id
+                ids[:, 1] = self.special_ids.sep_id
+                mask = np.zeros((b, length), dtype=np.int64)
+                mask[:, :2] = 1
+                boxes = np.zeros((b, length, 6), dtype=np.int64)
+                self.session.run(
+                    [self.output_name],
+                    {"input_ids": ids, "attention_mask": mask, "bboxes": boxes},
+                )
+
+    def _run_windows_batched(self, windows: Sequence, *, max_batch: int = 6) -> list[np.ndarray]:
+        """Run one or more PaddedWindows in batched forward passes padded to chunk max length."""
+        if not windows:
+            return []
+        probs_out: list[np.ndarray] = []
+        pad_id = self.special_ids.pad_id
+        for start in range(0, len(windows), max_batch):
+            chunk = windows[start : start + max_batch]
+            bsz = len(chunk)
+            if bsz == 1:
+                w = chunk[0]
+                in_ids, in_mask, in_boxes = w.input_ids, w.attention_mask, w.bboxes
+            else:
+                max_len = max(w.input_ids.shape[1] for w in chunk)
+                in_ids = np.full((bsz, max_len), pad_id, dtype=np.int64)
+                in_mask = np.zeros((bsz, max_len), dtype=np.int64)
+                in_boxes = np.zeros((bsz, max_len, 6), dtype=np.int64)
+                for i, w in enumerate(chunk):
+                    wl = w.input_ids.shape[1]
+                    in_ids[i, :wl] = w.input_ids[0]
+                    in_mask[i, :wl] = w.attention_mask[0]
+                    in_boxes[i, :wl] = w.bboxes[0]
+            (logits,) = self.session.run(
+                [self.output_name],
+                {
+                    "input_ids": in_ids,
+                    "attention_mask": in_mask,
+                    "bboxes": in_boxes,
+                },
+            )
+            arr = np.asarray(logits)
+            if not np.isfinite(arr).all():
+                raise RuntimeError("Non-finite Ettin2D classifier logits")
+            if arr.ndim == 3 and arr.shape[-1] == 2:
+                diff = np.clip(
+                    arr[:, :, 1].astype(np.float32) - arr[:, :, 0].astype(np.float32),
+                    -40.0,
+                    40.0,
+                )
+                batch_probs = 1.0 / (1.0 + np.exp(-diff))
+            elif arr.ndim == 3 and arr.shape[-1] == 1:
+                batch_probs = _sigmoid(arr[:, :, 0])
+            elif arr.ndim == 2:
+                batch_probs = _sigmoid(arr)
+            else:
+                raise RuntimeError(f"Unexpected classifier output shape: {arr.shape}")
+            for i, w in enumerate(chunk):
+                wl = w.input_ids.shape[1]
+                probs_out.append(batch_probs[i, :wl])
+        return probs_out
 
     def predict_probs(
         self,
@@ -352,30 +415,7 @@ class Ettin2DClassifier:
             encoded, self.special_ids, buckets=self.buckets
         )
         max_probs = np.zeros((n,), dtype=np.float32)
-
-        for win in windows:
-            (logits,) = self.session.run(
-                [self.output_name],
-                {
-                    "input_ids": win.input_ids,
-                    "attention_mask": win.attention_mask,
-                    "bboxes": win.bboxes,
-                },
-            )
-            # Support either binary logit (1, L) / (1, L, 1) or 2-class logits (1, L, 2).
-            arr = np.asarray(logits)
-            if not np.isfinite(arr).all():
-                raise RuntimeError("Non-finite Ettin2D classifier logits")
-            if arr.ndim == 3 and arr.shape[-1] == 2:
-                diff = np.clip(arr[0, :, 1].astype(np.float32) - arr[0, :, 0].astype(np.float32), -40.0, 40.0)
-                win_probs = 1.0 / (1.0 + np.exp(-diff))
-            elif arr.ndim == 3 and arr.shape[-1] == 1:
-                win_probs = _sigmoid(arr[0, :, 0])
-            elif arr.ndim == 2:
-                win_probs = _sigmoid(arr[0])
-            else:
-                raise RuntimeError(f"Unexpected classifier output shape: {arr.shape}")
-
+        for win, win_probs in zip(windows, self._run_windows_batched(windows), strict=True):
             valid = win.source_positions >= 0
             src = win.source_positions[valid]
             max_probs[src] = np.maximum(max_probs[src], win_probs[valid])
@@ -388,7 +428,7 @@ class Ettin2DClassifier:
         screen_w: int,
         screen_h: int,
     ) -> list[TextSpan]:
-        """Classify XY-cut ordered lines per spatial pane with pane caching & Schmitt hysteresis."""
+        """Classify XY-cut ordered lines per spatial pane with batched TRT inference & hysteresis."""
         if not lines:
             self._active_line_keys.clear()
             self.last_panes_run = 0
@@ -401,9 +441,12 @@ class Ettin2DClassifier:
         panes_run = 0
         panes_cached = 0
 
+        use_batched = hasattr(self, "tokenizer") and hasattr(self, "session")
+        pane_entries: list[tuple[list[int], list[OcrLine], tuple, list[tuple[int, int, int, float]] | None]] = []
+        dirty_jobs: list[tuple[int, object, list, int]] = []  # (entry_idx, encoded, windows, win_offset)
+        all_windows: list = []
+
         for idx_group in panes:
-            # Filter empty/1-char video blobs and live OS menu-bar status icons/ticks BEFORE
-            # caching and inference so `kept_global`, `sub_lines`, and `pane_sig` ALWAYS align 1:1.
             kept_pairs = [
                 (gi, lines[gi])
                 for gi in idx_group
@@ -427,7 +470,20 @@ class Ettin2DClassifier:
             if cached is not None:
                 self._pane_cache.move_to_end(pane_sig)
                 panes_cached += 1
-                raw_local = cached
+                pane_entries.append((kept_global, sub_lines, pane_sig, cached))
+            elif use_batched:
+                panes_run += 1
+                entry_idx = len(pane_entries)
+                pane_entries.append((kept_global, sub_lines, pane_sig, None))
+                encoded = encode_screen_lines(
+                    sub_lines, screen_w, screen_h, self.tokenizer, self.special_ids
+                )
+                if len(encoded.input_ids) > 0:
+                    wins = build_padded_windows(encoded, self.special_ids, buckets=self.buckets)
+                    dirty_jobs.append((entry_idx, encoded, wins, len(all_windows)))
+                    all_windows.extend(wins)
+                else:
+                    dirty_jobs.append((entry_idx, encoded, [], len(all_windows)))
             else:
                 panes_run += 1
                 encoded, probs = self.predict_probs(sub_lines, screen_w, screen_h)
@@ -446,7 +502,42 @@ class Ettin2DClassifier:
                 self._pane_cache[pane_sig] = raw_local
                 while len(self._pane_cache) > 64:
                     self._pane_cache.popitem(last=False)
+                pane_entries.append((kept_global, sub_lines, pane_sig, raw_local))
 
+        if all_windows:
+            batch_probs = self._run_windows_batched(all_windows)
+        else:
+            batch_probs = []
+
+        min_thr = min(self.threshold, self.threshold_keep)
+        for entry_idx, encoded, wins, win_off in dirty_jobs:
+            kept_global, sub_lines, pane_sig, _ = pane_entries[entry_idx]
+            n = len(encoded.input_ids)
+            if n == 0 or not wins:
+                raw_local: list[tuple[int, int, int, float]] = []
+            else:
+                max_probs = np.zeros((n,), dtype=np.float32)
+                for k, win in enumerate(wins):
+                    win_probs = batch_probs[win_off + k]
+                    valid = win.source_positions >= 0
+                    src = win.source_positions[valid]
+                    max_probs[src] = np.maximum(max_probs[src], win_probs[valid])
+                cand = probs_to_spans(
+                    sub_lines,
+                    encoded,
+                    max_probs,
+                    threshold=min_thr,
+                    expand_subwords=True,
+                    source="ettin2d",
+                )
+                raw_local = [(sp.line_index, sp.start, sp.end, sp.score) for sp in cand]
+            self._pane_cache[pane_sig] = raw_local
+            while len(self._pane_cache) > 64:
+                self._pane_cache.popitem(last=False)
+            pane_entries[entry_idx] = (kept_global, sub_lines, pane_sig, raw_local)
+
+        for kept_global, _sub_lines, _pane_sig, raw_local in pane_entries:
+            assert raw_local is not None
             for local_li, s, e, score in raw_local:
                 global_li = kept_global[local_li]
                 ln = lines[global_li]

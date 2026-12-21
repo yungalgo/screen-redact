@@ -261,3 +261,70 @@ def test_ui_counter_row_filter_blocks_stats_keeps_secrets():
     assert _is_non_pii_ui_artifact("ScreenRedactGpuBoostOn", "Task ScreenRedactGpuBoostOn ready", 0.96) is True
     assert _is_non_pii_ui_artifact("GetConsoleScreenBufferInfo", "call GetConsoleScreenBufferInfo()", 0.96) is True
     assert _is_non_pii_ui_artifact("CorrectHorseBatteryStaple", "password=CorrectHorseBatteryStaple", 0.96) is False
+
+
+def test_batched_multi_pane_classifier_runs_single_forward_pass():
+    from collections import OrderedDict
+    from dataclasses import dataclass
+
+    import numpy as np
+
+    from screen_redact.classifier import Ettin2DClassifier
+    from screen_redact.encoding import SpecialIds
+
+    @dataclass
+    class _FakeEnc:
+        ids: list[int]
+        offsets: list[tuple[int, int]]
+
+    class _FakeTok:
+        def encode_batch(self, texts, add_special_tokens=False):
+            return [_FakeEnc([10 + i], [(0, len(t))]) for i, t in enumerate(texts)]
+
+    batch_sizes: list[int] = []
+
+    class _FakeSession:
+        def run(self, _out_names, feed):
+            bsz, seqlen = feed["input_ids"].shape
+            batch_sizes.append(bsz)
+            logits = np.full((bsz, seqlen), -5.0, dtype=np.float32)
+            # Mark token 1 on every pane as sensitive
+            logits[:, 1] = 6.0
+            return (logits,)
+
+    clf = Ettin2DClassifier.__new__(Ettin2DClassifier)
+    clf.tokenizer = _FakeTok()
+    clf.special_ids = SpecialIds(cls_id=1, sep_id=2, pad_id=0, newline_id=3)
+    clf.buckets = (16, 32)
+    clf.session = _FakeSession()
+    clf.output_name = "logits"
+    clf.threshold = 0.50
+    clf.threshold_keep = 0.40
+    clf._pane_cache = OrderedDict()
+    clf._active_line_keys = set()
+    clf.last_panes_run = 0
+    clf.last_panes_cached = 0
+
+    # Two tall split panes (left y=120..520, right y=120..520) -> MUST batch into 1 call (bsz=2)!
+    lines = [
+        OcrLine(Region(40, 120, 260, 20), "secret_alpha@example.com", 0.99),
+        OcrLine(Region(40, 260, 260, 20), "status ok worker 1", 0.99),
+        OcrLine(Region(40, 390, 260, 20), "latency 12.4ms", 0.99),
+        OcrLine(Region(40, 520, 260, 20), "build passed", 0.99),
+        OcrLine(Region(1400, 120, 260, 20), "secret_beta@example.com", 0.99),
+        OcrLine(Region(1400, 260, 260, 20), "status ok worker 2", 0.99),
+        OcrLine(Region(1400, 390, 260, 20), "latency 11.8ms", 0.99),
+        OcrLine(Region(1400, 520, 260, 20), "tests passed", 0.99),
+    ]
+    spans = clf.classify_panes(lines, 2560, 1440)
+    assert batch_sizes == [2]
+    assert len(spans) == 2
+    assert clf.last_panes_run == 2
+    assert clf.last_panes_cached == 0
+
+    # Second identical call MUST hit pane cache (0 session calls)
+    spans2 = clf.classify_panes(lines, 2560, 1440)
+    assert batch_sizes == [2]
+    assert len(spans2) == 2
+    assert clf.last_panes_run == 0
+    assert clf.last_panes_cached == 2
