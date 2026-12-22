@@ -1,4 +1,4 @@
-"""CLI runner for VibecodeBench.
+"""CLI runner for VibeStreamBench.
 
 Usage:
     python -m bench.run --adapters screen-redact regex-floor --device cpu
@@ -83,7 +83,7 @@ def format_markdown_table(reports: list[dict]) -> str:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="VibecodeBench: 2560x1440 live vibecoding redaction benchmark")
+    p = argparse.ArgumentParser(description="VibeStreamBench: 2560x1440 live vibecoding stream redaction benchmark")
     p.add_argument("--adapters", nargs="+", default=["screen-redact", "regex-floor"], help="Adapters to evaluate")
     p.add_argument("--clips", nargs="*", default=None, help="Optional clip name prefixes to filter")
     p.add_argument("--model-dir", type=Path, default=Path(os.environ.get("SCREEN_REDACT_MODEL_DIR", "models")))
@@ -99,7 +99,7 @@ def main() -> None:
     manifest = clip_manifest_sha256(clips)
     total_frames = sum(len(c.frames) for c in clips)
     total_secrets = sum(len(f.secrets) for c in clips for f in c.frames)
-    print(f"VibecodeBench: {len(clips)} clips, {total_frames} frames (2560x1440), {total_secrets} secret instances, manifest={manifest[:12]}")
+    print(f"VibeStreamBench: {len(clips)} clips, {total_frames} frames (2560x1440), {total_secrets} secret instances, manifest={manifest[:12]}")
 
     reports = []
     ctx = GpuClockLock() if args.device == "cuda" else _NullCtx()
@@ -124,7 +124,7 @@ def main() -> None:
     print("\n" + format_markdown_table(reports))
 
     payload = {
-        "benchmark": "VibecodeBench",
+        "benchmark": "VibeStreamBench",
         "version": "1.0",
         "resolution": "2560x1440",
         "manifest_sha256": manifest,

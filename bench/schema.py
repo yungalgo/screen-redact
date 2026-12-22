@@ -1,4 +1,4 @@
-"""Core data structures and adapter interface for VibecodeBench."""
+"""Core data structures and adapter interface for VibeStreamBench."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ class BenchClip:
 
 
 class RedactorAdapter(ABC):
-    """Minimal interface for benchmarking any screen redaction system on VibecodeBench."""
+    """Minimal interface for benchmarking any screen redaction system on VibeStreamBench."""
 
     name: str = "unnamed"
 

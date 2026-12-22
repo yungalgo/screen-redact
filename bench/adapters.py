@@ -1,4 +1,4 @@
-"""Pluggable open-source redactor adapters for VibecodeBench.
+"""Pluggable open-source redactor adapters for VibeStreamBench.
 
 All OCR-backed adapters share the exact same PaddleOCR v5 detector/recognizer,
 static-frame dedup (frames_within_tol), spatial pane splitter, pane-level text
@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from screen_redact.classifier import Ettin2DClassifier
 from screen_redact.det import DET_MODEL, Detector
 from screen_redact.floor import scan_screen_floor
 from screen_redact.gate import Masks, paint_array
@@ -123,6 +124,27 @@ class _SharedOcrAdapter(RedactorAdapter):
         self._prev_frame = frame_bgr
         self._prev_masks = masks
         return list(masks.boxes)
+
+
+class ScreenRedactModelOnlyAdapter(_SharedOcrAdapter):
+    """Ablation / apples-to-apples baseline: PP-OCRv5 + screen-redact-32m only (no floor, no ledger)."""
+
+    name = "screen-redact-32m-only"
+
+    def __init__(self, model_dir: str | Path, *, device: str = "cuda"):
+        super().__init__(model_dir, device=device)
+        self.classifier = Ettin2DClassifier(Path(model_dir) / "ettin_2d", device=device)
+
+    def warm(self) -> None:
+        super().warm()
+        self.classifier.prime()
+
+    def reset(self) -> None:
+        super().reset()
+        self.classifier.reset()
+
+    def _scan_ordered(self, ordered: list[OcrLine], w: int, h: int) -> list[TextSpan]:
+        return self.classifier(ordered, w, h) if ordered else []
 
 
 class RegexFloorAdapter(_SharedOcrAdapter):
@@ -374,6 +396,8 @@ def create_adapter(
 ) -> RedactorAdapter:
     if name == "screen-redact":
         return ScreenRedactAdapter(model_dir, device=device)
+    if name == "screen-redact-32m-only":
+        return ScreenRedactModelOnlyAdapter(model_dir, device=device)
     if name == "regex-floor":
         return RegexFloorAdapter(model_dir, device=device)
     if name == "presidio":
@@ -382,4 +406,6 @@ def create_adapter(
         return GlinerPiiAdapter(model_dir, device=device, model_id=gliner_model)
     if name == "gliner2":
         return Gliner2Adapter(model_dir, device=device, model_id=gliner2_model)
-    raise ValueError(f"Unknown adapter {name!r}. Choose from: screen-redact, regex-floor, presidio, gliner-pii, gliner2")
+    raise ValueError(
+        f"Unknown adapter {name!r}. Choose from: screen-redact, screen-redact-32m-only, regex-floor, presidio, gliner-pii, gliner2"
+    )

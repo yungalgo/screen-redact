@@ -1,4 +1,4 @@
-"""Deterministic 2560x1440 vibecoding livestream clip generator for VibecodeBench.
+"""Deterministic 2560x1440 vibecoding livestream clip generator for VibeStreamBench.
 
 All domains, people, addresses, keys, passwords, and code snippets are 100% synthetic
 and strictly disjoint from screen-redact's training identity bank (datagen/identities.py).

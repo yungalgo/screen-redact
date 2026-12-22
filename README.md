@@ -4,7 +4,7 @@
 
 - **Real `2560×1440 @ 60 FPS` on RTX 3090** — **`10.1 ms` p50 / `31.5 ms` p95** (`41.5 ms` max) end-to-end live across static, animated, typing, scrolling, and full-screen switch frames (`600/600` checked, `0` blackouts under the **`49 ms`** fail-closed deadline).
 - **100% on-device + native fail-closed OBS plugin (`screen-redact-obs.dll`):** OBS never sees unredacted frames; any stall, error, or crash drops immediately to opaque black via a native C++ `200 ms` watchdog.
-- **Ungated weights, open benchmark, formal proofs:** Apache-2.0 `screen-redact-32m` weights, full synthetic corpus + distillation pipeline, **[VibecodeBench](bench/README.md)**, **17 Z3 SMT proofs**, and **29 Hypothesis property tests** in CI.
+- **Ungated weights, open benchmark, formal proofs:** Apache-2.0 `screen-redact-32m` weights, full synthetic corpus + distillation pipeline, **[VibeStreamBench](bench/README.md)**, **17 Z3 SMT proofs**, and **29 Hypothesis property tests** in CI.
 
 ![Before and after live redaction on a synthetic developer desktop](docs/assets/demo-comparison.png)
 *Live output of stock PaddleOCR v5 + `screen-redact-32m` + deterministic floor on a synthetic split-pane desktop: API keys, passwords, JWTs, webhook secrets, emails, phones, and street addresses are surgically masked while code, diffs, metrics, SQL, and UI chrome stay crisp.*
@@ -38,20 +38,21 @@ cd screen-redact
 
 ## Benchmarks (`2560×1440`, NVIDIA RTX 3090)
 
-### 1. VibecodeBench Head-to-Head (`8` streaming clips, `220` frames, `726` secret instances)
+### 1. VibeStreamBench Head-to-Head (`8` streaming clips, `220` frames, `726` secret instances)
 
 All adapters share the exact same PaddleOCR v5 TensorRT front-end, static-frame dedup, spatial pane splitter, and pane text cache on the exact same `2560×1440` frames ([reproduce via `bench/`](bench/README.md)):
 
 | System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss | Secret Flickers | E2E `p50` | E2E `p95` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
+| **`screen-redact` (Full)** *(32M TRT FP16 + floor + ledger)* | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
+| **`screen-redact-32m` only** *(no floor, no ledger)* | **`95.73%`** *(695/726)* | **`4.27%`** | **`0.355%`** | **`0`** | **`11.60 ms`** | **`30.56 ms`** | **`100.0%`** |
 | **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `88.98%` *(646/726)* | `11.02%` | `0.818%` | `0` | `64.98 ms` | `124.69 ms` | `47.7%` |
 | **GLiNER2** (`fastino/gliner2-base-v1`, CUDA FP16) | `75.07%` *(545/726)* | `24.93%` | `5.136%` | `1` | `38.62 ms` | `72.56 ms` | `69.5%` |
 | **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `8` | `40.68 ms` | `84.35 ms` | `69.1%` |
 | **Regex Floor Only** *(no ML classifier)* | `57.30%` *(416/726)* | `42.70%` | `0.000%` | `0` | `8.54 ms` | `27.82 ms` | `100.0%` |
 | **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0` | `31.71 ms` | `64.99 ms` | `85.9%` |
 
-*`manifest=882819028634`. Compared to NVIDIA `gliner-PII`, `screen-redact` achieves **0 vs. 80 leaks**, **2.3× lower clean word loss**, and **3.5× lower `p95` latency** (`99.1%` vs. `47.7%` within the `49 ms` deadline). Compared to **GLiNER2**, it achieves **0 vs. 181 leaks**, **14.5× lower clean word loss**, and **2.0× lower `p95` latency**.*
+*`manifest=882819028634`. Even standalone (zero regex floor, zero ledger), `screen-redact-32m` beats NVIDIA `gliner-PII` on recall (`95.73%` vs. `88.98%`), clean word loss (`2.3×` lower), and `p95` latency (**`4.1×` faster**, `100.0%` vs. `47.7%` under `49 ms`). Stock Presidio scores below `regex-floor` because it has no built-in API-key, JWT, or password recognizers (catching 100% of emails, phones, IPs, and cards).*
 
 ### 2. End-to-End `2560×1440` Frame Latency (Full Pipeline, RTX 3090 TRT FP16)
 
@@ -137,5 +138,5 @@ uv run ruff check screen_redact datagen capture_real train scripts bench tests
 uv run pytest -v
 ```
 
-- **Layout:** `screen_redact/` (runtime), `obs/` (C++ OBS plugin), `bench/` (**VibecodeBench**), `datagen/` & `capture_real/` (corpus + real-app capture), `train/` (distillation + ONNX export), `scripts/` (Windows setup & model downloader), `tests/` (unit + 17 Z3 proofs + 29 Hypothesis tests).
-- **Licenses:** Python runtime, training code, VibecodeBench, and `screen-redact-32m` weights are **`Apache-2.0`** ([`LICENSE`](LICENSE)). The native OBS Studio plugin (`obs/`) is **`GPL-2.0-or-later`** ([`obs/LICENSE`](obs/LICENSE)) to match `libobs`. Upstream PaddleOCR v5 and `jhu-clsp/ettin-encoder-*` weights are **`Apache-2.0`**.
+- **Layout:** `screen_redact/` (runtime), `obs/` (C++ OBS plugin), `bench/` (**VibeStreamBench**), `datagen/` & `capture_real/` (corpus + real-app capture), `train/` (distillation + ONNX export), `scripts/` (Windows setup & model downloader), `tests/` (unit + 17 Z3 proofs + 29 Hypothesis tests).
+- **Licenses:** Python runtime, training code, VibeStreamBench, and `screen-redact-32m` weights are **`Apache-2.0`** ([`LICENSE`](LICENSE)). The native OBS Studio plugin (`obs/`) is **`GPL-2.0-or-later`** ([`obs/LICENSE`](obs/LICENSE)) to match `libobs`. Upstream PaddleOCR v5 and `jhu-clsp/ettin-encoder-*` weights are **`Apache-2.0`**.

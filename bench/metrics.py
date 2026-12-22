@@ -1,4 +1,4 @@
-"""Strict pixel-ink and temporal scoring metrics for VibecodeBench."""
+"""Strict pixel-ink and temporal scoring metrics for VibeStreamBench."""
 
 from __future__ import annotations
 

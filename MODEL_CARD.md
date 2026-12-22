@@ -22,7 +22,7 @@ pipeline_tag: token-classification
 
 Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, w, h)` on top of [`jhu-clsp/ettin-encoder-32m`](https://huggingface.co/jhu-clsp/ettin-encoder-32m), fine-tuning a 68M teacher on synthetic developer/UI layouts + NVIDIA Nemotron-PII + OCR-aligned desktop layouts, and knowledge-distilling into this 32M student.
 
-- **Open-source & ungated (`Apache-2.0`):** Weights, full OBS runtime (`screen-redact-obs.dll`), **VibecodeBench**, synthetic corpus builder, real-capture aligner, and distillation trainer are public at [`github.com/yungalgo/screen-redact`](https://github.com/yungalgo/screen-redact).
+- **Open-source & ungated (`Apache-2.0`):** Weights, full OBS runtime (`screen-redact-obs.dll`), **VibeStreamBench**, synthetic corpus builder, real-capture aligner, and distillation trainer are public at [`github.com/yungalgo/screen-redact`](https://github.com/yungalgo/screen-redact).
 - **100% on-device:** Video never leaves your machine.
 - **Full End-to-End `2560×1440 @ 60 FPS` Pipeline Latency (RTX 3090, TensorRT FP16, boost clocks locked):**
   - Static frame (dedup + paint): **`1.70 ms` p50** / `3.57 ms` p95
@@ -43,11 +43,12 @@ Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, 
 
 ## Benchmarks
 
-### VibecodeBench (`2560×1440`, 8 streaming clips, 220 frames, 726 secret instances, RTX 3090)
+### VibeStreamBench (`2560×1440`, 8 streaming clips, 220 frames, 726 secret instances, RTX 3090)
 
 | System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss | Secret Flickers | E2E `p50` | E2E `p95` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
+| **`screen-redact` (Full)** *(32M TRT FP16 + floor + ledger)* | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
+| **`screen-redact-32m` only** *(no floor, no ledger)* | **`95.73%`** *(695/726)* | **`4.27%`** | **`0.355%`** | **`0`** | **`11.60 ms`** | **`30.56 ms`** | **`100.0%`** |
 | **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `88.98%` *(646/726)* | `11.02%` | `0.818%` | `0` | `64.98 ms` | `124.69 ms` | `47.7%` |
 | **GLiNER2** (`fastino/gliner2-base-v1`, CUDA FP16) | `75.07%` *(545/726)* | `24.93%` | `5.136%` | `1` | `38.62 ms` | `72.56 ms` | `69.5%` |
 | **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `8` | `40.68 ms` | `84.35 ms` | `69.1%` |

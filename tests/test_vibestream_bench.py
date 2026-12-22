@@ -1,4 +1,4 @@
-"""Unit tests for VibecodeBench clips, disjointness, and pixel-ink scoring."""
+"""Unit tests for VibeStreamBench clips, disjointness, and pixel-ink scoring."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from bench.metrics import aggregate_scores, clip_manifest_sha256, score_clip
 from datagen.identities import _CITIES, _DOMAINS, _STREETS
 
 
-def test_vibecode_clips_are_deterministic_and_disjoint_from_training():
+def test_vibestream_clips_are_deterministic_and_disjoint_from_training():
     clips_a = build_clips()
     clips_b = build_clips()
     assert len(clips_a) == 8

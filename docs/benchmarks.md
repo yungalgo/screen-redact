@@ -23,23 +23,25 @@ Full per-frame runtime including frame dedup (`frames_within_tol`), PaddleOCR v5
 
 ---
 
-## 2. VibecodeBench (`2560×1440` Head-to-Head vs. Open-Source Baselines)
+## 2. VibeStreamBench (`2560×1440` Head-to-Head vs. Open-Source Baselines)
 
-Evaluated on **VibecodeBench v1.0** (`8` deterministic `2560×1440` streaming clips, `220` frames, `726` secret instances across `48` unique secrets, 100% synthetic and strictly disjoint from training identities, `manifest_sha256: 882819028634`, GPU: `RTX 3090`).
+Evaluated on **VibeStreamBench v1.0** (`8` deterministic `2560×1440` streaming clips, `220` frames, `726` secret instances across `48` unique secrets, 100% synthetic and strictly disjoint from training identities, `manifest_sha256: 882819028634`, GPU: `RTX 3090`).
 
-All 6 systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup (`frames_within_tol`), spatial pane splitter, and pane-level text cache. Policy-matched entities/labels were used for Presidio, GLiNER-PII, and GLiNER2 (excluding generic person names and dates so baselines are not unfairly penalized). All GLiNER models ran in CUDA FP16 (`torch.autocast`) on the RTX 3090.
+All systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup (`frames_within_tol`), spatial pane splitter, and pane-level text cache. Policy-matched entities/labels were used for Presidio, GLiNER-PII, and GLiNER2 (excluding generic person names and dates so baselines are not unfairly penalized). All GLiNER models ran in CUDA FP16 (`torch.autocast`) on the RTX 3090.
 
 | System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss *(Clean Clips)* | Clean Area Masked | Secret Flickers | E2E `p50` | E2E `p95` | E2E `max` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0.055%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | `69.79 ms` | **`99.1%`** |
+| **`screen-redact` (Full)** *(32M TRT FP16 + floor + ledger)* | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0.055%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | `69.79 ms` | **`99.1%`** |
+| **`screen-redact-32m` only** *(no floor, no ledger)* | **`95.73%`** *(695/726)* | **`4.27%`** | **`0.355%`** | **`0.054%`** | **`0`** | **`11.60 ms`** | **`30.56 ms`** | `41.96 ms` | **`100.0%`** |
 | **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `88.98%` *(646/726)* | `11.02%` | `0.818%` | `0.377%` | `0` | `64.98 ms` | `124.69 ms` | `208.98 ms` | `47.7%` |
 | **GLiNER2** (`fastino/gliner2-base-v1`, CUDA FP16) | `75.07%` *(545/726)* | `24.93%` | `5.136%` | `1.214%` | `1` | `38.62 ms` | `72.56 ms` | `113.05 ms` | `69.5%` |
 | **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `0.077%` | `8` | `40.68 ms` | `84.35 ms` | `197.38 ms` | `69.1%` |
 | **Regex Floor Only** *(no ML classifier)* | `57.30%` *(416/726)* | `42.70%` | `0.000%` | `0.000%` | `0` | `8.54 ms` | `27.82 ms` | `41.11 ms` | `100.0%` |
 | **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0.219%` | `0` | `31.71 ms` | `64.99 ms` | `118.32 ms` | `85.9%` |
 
-- **Zero leaks & zero flickers across all 8 clips** for `screen-redact` (`726/726` secret instances caught at `>= 85%` ink coverage; `0.055%` clean screen area masked — only `'192.168.0.15'`, intentionally kept redacted so private LAN IPs don't leak).
-- **Reproduce:** See [`bench/README.md`](../bench/README.md) (`vibecode-bench --adapters screen-redact regex-floor presidio gliner-pii gliner2 --device cuda`).
+- **Model-only vs. full stack:** Even with zero regex floor and zero temporal ledger, **`screen-redact-32m` only** beats every standalone model (`95.73%` vs. `88.98%` recall, `0.355%` vs. `0.818%` clean loss, `4.1×` lower `p95` latency, `100.0% <= 49 ms`). Adding `+ floor + ledger` closes the remaining 31 instances (Luhn card digits + duplicate clipboard preview) to **`100.00%` (`726/726`)**.
+- **Note on Presidio:** Stock Microsoft Presidio caught 100% of emails, phones, public IPs, and credit cards (beating `regex-floor` on contact-heavy `2_cloud_dashboard_scroll`: `99/185` vs. `79/185`), but lacks built-in API-key, JWT, and password recognizers—the same reason `OCR rules` outscores Presidio on StreamBench 1.1 (`25.9` vs. `16.1`).
+- **Reproduce:** See [`bench/README.md`](../bench/README.md) (`vibestream-bench --adapters screen-redact screen-redact-32m-only regex-floor presidio gliner-pii gliner2 --device cuda`).
 
 ---
 
