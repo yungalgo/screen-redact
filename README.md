@@ -6,6 +6,7 @@
 
 [![CI](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml/badge.svg)](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yungalgo/screen-redact?color=2ecc71)](https://github.com/yungalgo/screen-redact/releases/latest)
+[![Hugging Face](https://img.shields.io/badge/Hugging%20Face-screen--redact--32m-ffd21e.svg)](https://huggingface.co/yungalgo/screen-redact-32m)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--2.0%2B-38bdf8.svg)](LICENSE)
 [![Formal Proofs](https://img.shields.io/badge/Z3%20SMT%20proofs-17%20UNSAT-a78bfa.svg)](tests/test_formal_invariants.py)
 [![VibeStreamBench](https://img.shields.io/badge/VibeStreamBench-100.0%25%20%7C%2035.7ms%20p95-2dd4bf.svg)](bench/README.md)
