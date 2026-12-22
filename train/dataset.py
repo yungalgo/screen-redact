@@ -1,4 +1,4 @@
-"""PyTorch Dataset using the exact runtime `screen_redact.encoding` pipeline."""
+"""PyTorch Dataset using the exact runtime `stream_shield.encoding` pipeline."""
 
 from __future__ import annotations
 
@@ -12,14 +12,14 @@ import torch
 from torch.utils.data import Dataset
 
 from datagen.noise import jitter_bbox, perturb_line_and_spans
-from screen_redact.encoding import (
+from stream_shield.encoding import (
     EncodedScreen,
     SpecialIds,
     encode_screen_lines,
     resolve_special_ids,
 )
-from screen_redact.ordering import order_lines
-from screen_redact.types import OcrLine, Region
+from stream_shield.ordering import order_lines
+from stream_shield.types import OcrLine, Region
 
 
 def record_to_ordered_lines(

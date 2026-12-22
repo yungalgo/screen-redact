@@ -41,9 +41,9 @@ _HARD_NEGS = (
     "Application: cmux", "First copy time: December 19, 2026 3:49 PM", "Press Option+P to (un)pin.",
     "HeroSection.tsx   4.2 KB   Today at 3:49 PM", "README.md   6.1 KB   Dec 19, 2026",
     "||| 683 | 2", "1.6K | 11", "457 | 4", "Commercial · gobridge1", "Studio Voice Sample #14 · creator_demo_14",
-    "English · Male · Old · +7", "ScreenRedactGpuBoostOn", "GetConsoleScreenBufferInfo",
+    "English · Male · Old · +7", "StreamShieldGpuBoostOn", "GetConsoleScreenBufferInfo",
     "TensorrtExecutionProvider", "P2, 1680 MHz, 9501 MHz, 4 %, 104.05 W", "CPU: 0.7%   60.00 / 60.00 FPS",
-    "dev@workstation ~/repos/screen-redact", "MAX_WORKERS=4 PORT=8080 latency=12.4ms 60fps",
+    "dev@workstation ~/repos/stream-shield", "MAX_WORKERS=4 PORT=8080 latency=12.4ms 60fps",
 )
 
 

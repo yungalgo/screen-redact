@@ -14,15 +14,15 @@ from pathlib import Path
 
 import numpy as np
 
-from screen_redact.classifier import Ettin2DClassifier
-from screen_redact.det import DET_MODEL, Detector
-from screen_redact.floor import scan_screen_floor
-from screen_redact.gate import Masks, paint_array
-from screen_redact.live import frames_within_tol
-from screen_redact.ordering import order_lines, split_spatial_panes
-from screen_redact.pipeline import ScreenRedactor, spans_to_masks
-from screen_redact.rec import REC_MODEL, Recognizer
-from screen_redact.types import OcrLine, TextSpan
+from stream_shield.classifier import Ettin2DClassifier
+from stream_shield.det import DET_MODEL, Detector
+from stream_shield.floor import scan_screen_floor
+from stream_shield.gate import Masks, paint_array
+from stream_shield.live import frames_within_tol
+from stream_shield.ordering import order_lines, split_spatial_panes
+from stream_shield.pipeline import StreamShield, spans_to_masks
+from stream_shield.rec import REC_MODEL, Recognizer
+from stream_shield.types import OcrLine, TextSpan
 
 from .schema import Box, RedactorAdapter
 
@@ -30,13 +30,13 @@ _FILL_BGR = (34, 30, 26)
 _BORDER_BGR = (80, 72, 64)
 
 
-class ScreenRedactAdapter(RedactorAdapter):
-    """Full screen-redact pipeline: PP-OCRv5 + screen-redact-32m + floor + ledger + hover lock."""
+class StreamShieldAdapter(RedactorAdapter):
+    """Full stream-shield pipeline: PP-OCRv5 + stream-shield-32m + floor + ledger + hover lock."""
 
-    name = "screen-redact"
+    name = "stream-shield"
 
     def __init__(self, model_dir: str | Path, *, device: str = "cuda"):
-        self.scanner = ScreenRedactor(model_dir, device=device, require_classifier=True)
+        self.scanner = StreamShield(model_dir, device=device, require_classifier=True)
         self._prev_frame: np.ndarray | None = None
         self._prev_masks: Masks = Masks(())
 
@@ -62,7 +62,7 @@ class ScreenRedactAdapter(RedactorAdapter):
 
 
 class _SharedOcrAdapter(RedactorAdapter):
-    """Base adapter using the exact same PP-OCRv5 front-end, dedup, and pane cache as screen-redact."""
+    """Base adapter using the exact same PP-OCRv5 front-end, dedup, and pane cache as stream-shield."""
 
     def __init__(self, model_dir: str | Path, *, device: str = "cuda"):
         root = Path(model_dir)
@@ -126,10 +126,10 @@ class _SharedOcrAdapter(RedactorAdapter):
         return list(masks.boxes)
 
 
-class ScreenRedactModelOnlyAdapter(_SharedOcrAdapter):
-    """Ablation / apples-to-apples baseline: PP-OCRv5 + screen-redact-32m only (no floor, no ledger)."""
+class StreamShieldModelOnlyAdapter(_SharedOcrAdapter):
+    """Ablation / apples-to-apples baseline: PP-OCRv5 + stream-shield-32m only (no floor, no ledger)."""
 
-    name = "screen-redact-32m-only"
+    name = "stream-shield-32m-only"
 
     def __init__(self, model_dir: str | Path, *, device: str = "cuda"):
         super().__init__(model_dir, device=device)
@@ -394,10 +394,10 @@ def create_adapter(
     gliner_model: str = "urchade/gliner_multi_pii-v1",
     gliner2_model: str = "fastino/gliner2-base-v1",
 ) -> RedactorAdapter:
-    if name == "screen-redact":
-        return ScreenRedactAdapter(model_dir, device=device)
-    if name == "screen-redact-32m-only":
-        return ScreenRedactModelOnlyAdapter(model_dir, device=device)
+    if name == "stream-shield":
+        return StreamShieldAdapter(model_dir, device=device)
+    if name == "stream-shield-32m-only":
+        return StreamShieldModelOnlyAdapter(model_dir, device=device)
     if name == "regex-floor":
         return RegexFloorAdapter(model_dir, device=device)
     if name == "presidio":
@@ -407,5 +407,5 @@ def create_adapter(
     if name == "gliner2":
         return Gliner2Adapter(model_dir, device=device, model_id=gliner2_model)
     raise ValueError(
-        f"Unknown adapter {name!r}. Choose from: screen-redact, screen-redact-32m-only, regex-floor, presidio, gliner-pii, gliner2"
+        f"Unknown adapter {name!r}. Choose from: stream-shield, stream-shield-32m-only, regex-floor, presidio, gliner-pii, gliner2"
     )

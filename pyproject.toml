@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "screen-redact"
+name = "stream-shield"
 version = "1.0.0"
 description = "Open-source real-time, fail-closed PII redaction for 2560x1440 @ 60 FPS programming livestreams and OBS."
 readme = "README.md"
@@ -55,14 +55,14 @@ dev = [
 ]
 
 [project.scripts]
-screen-redact-live = "screen_redact.live:main"
-screen-redact-datagen = "datagen.synthetic_corpus:main"
-screen-redact-train = "train.train:main"
-screen-redact-export = "train.export_onnx:main"
+stream-shield-live = "stream_shield.live:main"
+stream-shield-datagen = "datagen.synthetic_corpus:main"
+stream-shield-train = "train.train:main"
+stream-shield-export = "train.export_onnx:main"
 vibestream-bench = "bench.run:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["screen_redact", "datagen", "train", "capture_real", "bench"]
+packages = ["stream_shield", "datagen", "train", "capture_real", "bench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

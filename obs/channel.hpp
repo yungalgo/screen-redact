@@ -8,7 +8,7 @@
 #include <vector>
 
 #ifndef _WIN32
-#error "screen-redact-obs currently targets Windows only"
+#error "stream-shield-obs currently targets Windows only"
 #endif
 
 #define WIN32_LEAN_AND_MEAN
@@ -17,7 +17,7 @@
 #endif
 #include <windows.h>
 
-namespace screen_redact {
+namespace stream_shield {
 constexpr uint32_t width = 2560, height = 1440;
 constexpr size_t bytes = static_cast<size_t>(width) * height * 4;
 constexpr uint64_t expiry_ms = 200;
@@ -47,7 +47,7 @@ inline std::string read_auto_channel() {
     char buf[MAX_PATH]{};
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", buf, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return {};
-    std::ifstream in(std::string(buf, n) + "\\screen-redact\\channel.txt", std::ios::binary);
+    std::ifstream in(std::string(buf, n) + "\\stream-shield\\channel.txt", std::ios::binary);
     if (!in) return {};
     std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ' || raw.back() == '\t'))
@@ -71,7 +71,7 @@ class Reader {
             if (name.empty() || t - last_auto_check >= 500) {
                 last_auto_check = t;
                 const std::string ch = read_auto_channel();
-                name = ch.empty() ? std::string{} : ("screen-redact-" + ch);
+                name = ch.empty() ? std::string{} : ("stream-shield-" + ch);
             }
         }
         if (name.empty()) return false;
@@ -122,7 +122,7 @@ public:
         } else {
             auto_mode = false;
             if (is_valid_channel(channel))
-                name = "screen-redact-" + channel;
+                name = "stream-shield-" + channel;
         }
     }
 
@@ -141,7 +141,7 @@ public:
         const auto &h = index.head;
         const auto t = now();
         const auto &head = index.entries[(h.serial - 1) % slots];
-        bool valid = std::memcmp(h.magic, "SRSAFE01", 8) == 0 && h.w == width && h.h == height &&
+        bool valid = std::memcmp(h.magic, "SSSAFE01", 8) == 0 && h.w == width && h.h == height &&
                      h.serial && head.serial == h.serial && head.timestamp == h.timestamp &&
                      h.timestamp <= t && t - h.timestamp <= expiry_ms;
 
@@ -171,4 +171,4 @@ public:
         return fresh ? Result::frame : Result::unchanged;
     }
 };
-} // namespace screen_redact
+} // namespace stream_shield

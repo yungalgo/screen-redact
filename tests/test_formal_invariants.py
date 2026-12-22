@@ -12,10 +12,10 @@ from pathlib import Path
 import pytest
 import z3
 
-from screen_redact.ctc import merge_nearby_boxes
-from screen_redact.ledger import FrameAnalysis, SessionLedger
-from screen_redact.pipeline import _apply_allowlist, _clamp_box_against_neighbors
-from screen_redact.types import OcrLine, Region, TextSpan
+from stream_shield.ctc import merge_nearby_boxes
+from stream_shield.ledger import FrameAnalysis, SessionLedger
+from stream_shield.pipeline import _apply_allowlist, _clamp_box_against_neighbors
+from stream_shield.types import OcrLine, Region, TextSpan
 
 
 def _z3_min(a, b):
@@ -539,8 +539,8 @@ def test_inv16_frames_within_tol_exact_equivalence():
 # INV-17: det.py 4x4 disjoint-cell ownership partition & zero-ghost eviction
 # ---------------------------------------------------------------------------
 def test_inv17_detector_disjoint_cell_partition_and_zero_ghost_eviction():
-    from screen_redact.det import _CELLS_1440P, _TILES_1440P, _intersects_cell
-    from screen_redact.types import Region
+    from stream_shield.det import _CELLS_1440P, _TILES_1440P, _intersects_cell
+    from stream_shield.types import Region
 
     # 1. Z3 proof: every pixel (px, py) in [0, 2560) x [0, 1440) belongs to EXACTLY ONE cell,
     #    and every cell is strictly contained inside its corresponding detection tile window.

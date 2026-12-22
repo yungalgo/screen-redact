@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Build (and optionally install) the native Windows OBS plugin screen-redact-obs.dll.
+    Build (and optionally install) the native Windows OBS plugin stream-shield-obs.dll.
 .DESCRIPTION
     Downloads official OBS Studio libobs headers (cached in obs\.build-cache\), generates a matching
     obs.lib import library from your installed obs.dll (or downloaded OBS x64 zip with -DownloadObsDll),
-    compiles screen-redact-obs.dll with MSVC + CMake, and installs it into OBS Studio.
+    compiles stream-shield-obs.dll with MSVC + CMake, and installs it into OBS Studio.
 .EXAMPLE
     .\obs\build-obs-dll.ps1
     .\obs\build-obs-dll.ps1 -NoInstall -DownloadObsDll
@@ -25,7 +25,7 @@ New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
 # Locate MSVC toolchain (vcvars64.bat) via vswhere
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 if (-not (Test-Path $vswhere)) {
-    throw "Visual Studio Build Tools not found. Install C++ build tools or download the pre-built screen-redact-obs-win64.zip from GitHub Releases."
+    throw "Visual Studio Build Tools not found. Install C++ build tools or download the pre-built stream-shield-obs-win64.zip from GitHub Releases."
 }
 $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
 if (-not $vsPath) {
@@ -110,7 +110,7 @@ $exports = & dumpbin /nologo /exports $obsDll | ForEach-Object {
 & lib /nologo /def:$defPath /machine:x64 /out:$libPath
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $libPath)) { throw "Failed to generate obs.lib" }
 
-# 4. Build screen-redact-obs.dll via CMake
+# 4. Build stream-shield-obs.dll via CMake
 if (Test-Path $BuildDir) { Remove-Item -Recurse -Force $BuildDir }
 & cmake -S $ObsDir -B $BuildDir -G "NMake Makefiles" `
     -DCMAKE_BUILD_TYPE=Release `
@@ -122,15 +122,15 @@ if ($LASTEXITCODE -ne 0) { throw "CMake configure failed" }
 & cmake --build $BuildDir
 if ($LASTEXITCODE -ne 0) { throw "CMake build failed" }
 
-$builtDll = Join-Path $BuildDir "screen-redact-obs.dll"
+$builtDll = Join-Path $BuildDir "stream-shield-obs.dll"
 if (-not (Test-Path $builtDll)) { throw "Expected $builtDll was not produced" }
 Write-Host "Built $builtDll ($((Get-Item $builtDll).Length) bytes)"
 
 if (-not $NoInstall) {
     $pluginDir = Join-Path $ObsInstallDir "obs-plugins\64bit"
     if (-not (Test-Path $pluginDir)) { throw "OBS plugin folder not found: $pluginDir" }
-    Copy-Item -Force $builtDll (Join-Path $pluginDir "screen-redact-obs.dll")
+    Copy-Item -Force $builtDll (Join-Path $pluginDir "stream-shield-obs.dll")
     $oldDll = Join-Path $pluginDir "privacy-buffer.dll"
     if (Test-Path $oldDll) { Remove-Item -Force $oldDll }
-    Write-Host "Installed screen-redact-obs.dll into $pluginDir. Restart OBS and add the 'Screen Redact' source."
+    Write-Host "Installed stream-shield-obs.dll into $pluginDir. Restart OBS and add the 'Stream Shield' source."
 }

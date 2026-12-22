@@ -20,31 +20,31 @@ from datagen.align_captures import align_injected_to_ocr_lines
 from datagen.augment import augment_ocr_record
 from datagen.identities import IdentityPool
 from datagen.noise import perturb_line_and_spans
-from screen_redact.classifier import _is_non_pii_ui_artifact
-from screen_redact.ctc import (
+from stream_shield.classifier import _is_non_pii_ui_artifact
+from stream_shield.ctc import (
     decode_ctc_with_spans,
     merge_nearby_boxes,
     span_to_box,
     stitch_tiled_lines,
 )
-from screen_redact.det import merge_overlapping_regions
-from screen_redact.encoding import (
+from stream_shield.det import merge_overlapping_regions
+from stream_shield.encoding import (
     build_padded_windows,
     encode_screen_lines,
     probs_to_spans,
     resolve_special_ids,
 )
-from screen_redact.floor import scan_line_floor
-from screen_redact.gate import Gate, Masks, Output
-from screen_redact.ledger import FrameAnalysis, SessionLedger
-from screen_redact.live import frames_within_tol
-from screen_redact.ordering import (
+from stream_shield.floor import scan_line_floor
+from stream_shield.gate import Gate, Masks, Output
+from stream_shield.ledger import FrameAnalysis, SessionLedger
+from stream_shield.live import frames_within_tol
+from stream_shield.ordering import (
     merge_same_row_lines,
     order_lines,
     order_regions,
     split_spatial_panes,
 )
-from screen_redact.pipeline import (
+from stream_shield.pipeline import (
     _apply_allowlist,
     _box_still_present,
     _clamp_box_against_neighbors,
@@ -52,9 +52,9 @@ from screen_redact.pipeline import (
     propagate_flagged_spans,
     spans_to_masks,
 )
-from screen_redact.publish import Publisher
-from screen_redact.rec import Recognizer, _CachedReading
-from screen_redact.types import CharSpan, OcrLine, Region, TextSpan
+from stream_shield.publish import Publisher
+from stream_shield.rec import Recognizer, _CachedReading
+from stream_shield.types import CharSpan, OcrLine, Region, TextSpan
 
 _FAST = settings(max_examples=50, deadline=None)
 
@@ -602,7 +602,7 @@ def test_prop_21_span_to_box_and_spans_to_masks_in_bounds(w, h, x, y):
 def test_prop_22_windows_scripts_security_and_obs_protocol_parity():
     from pathlib import Path
 
-    from screen_redact.publish import MAGIC
+    from stream_shield.publish import MAGIC
 
     root = Path(__file__).resolve().parents[1]
     inst = (root / "scripts/windows/install-gpu-boost.ps1").read_text(encoding="utf-8")
@@ -610,17 +610,17 @@ def test_prop_22_windows_scripts_security_and_obs_protocol_parity():
     assert "powershell.exe" not in inst.lower()
     assert "Set-Content -Path $onScript" not in inst
 
-    runner = (root / "scripts/windows/run-screen-redact.ps1").read_text(encoding="utf-8")
+    runner = (root / "scripts/windows/run-stream-shield.ps1").read_text(encoding="utf-8")
     assert "RandomNumberGenerator]::Fill" not in runner
     assert "RandomNumberGenerator]::Create()" in runner
 
     assert (root / "obs/build-obs-dll.ps1").is_file()
     assert (root / "obs/LICENSE").is_file()
     setup_ps1 = (root / "scripts/windows/setup.ps1").read_text(encoding="utf-8")
-    assert "Get-FileHash" in setup_ps1 and "screen-redact-obs-win64.zip" in setup_ps1
+    assert "Get-FileHash" in setup_ps1 and "stream-shield-obs-win64.zip" in setup_ps1
     hdr = (root / "obs/channel.hpp").read_text(encoding="utf-8")
     assert MAGIC.decode("ascii") in hdr
-    assert "screen-redact-" in hdr
+    assert "stream-shield-" in hdr
 
 
 # ---------------------------------------------------------------------------
@@ -732,9 +732,9 @@ def test_prop_26_rec_pos_cache_invalidates_on_typed_char_growth(extra_w):
 # 27. Security audit #8: Missing explicit settings/lists and bad classifier SHA-256 fail closed
 # ---------------------------------------------------------------------------
 def test_prop_27_fail_closed_config_lists_and_classifier_hash(tmp_path):
-    from screen_redact.classifier import Ettin2DClassifier
-    from screen_redact.config import load_settings
-    from screen_redact.floor import load_blocklist
+    from stream_shield.classifier import Ettin2DClassifier
+    from stream_shield.config import load_settings
+    from stream_shield.floor import load_blocklist
 
     with pytest.raises(FileNotFoundError):
         load_settings(tmp_path / "missing_settings.json")
@@ -762,7 +762,7 @@ def test_prop_27_fail_closed_config_lists_and_classifier_hash(tmp_path):
     pod5=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=5, max_size=5),
 )
 def test_prop_28_classifier_dev_artifacts_and_secret_preservation(oct2, oct3, oct4, hex8, pod5):
-    from screen_redact.classifier import _is_non_pii_ui_artifact
+    from stream_shield.classifier import _is_non_pii_ui_artifact
 
     # Loopback 127.x and 0.0.0.0 are non-PII; private LAN & public IPs are NOT exempted
     assert _is_non_pii_ui_artifact(f"127.{oct2}.{oct3}.{oct4}", f"bind='127.{oct2}.{oct3}.{oct4}'")
@@ -787,8 +787,8 @@ def test_prop_28_classifier_dev_artifacts_and_secret_preservation(oct2, oct3, oc
 # 29. Ledger versioned pre-resolve cache is 100% equivalent to fresh resolve()
 # ---------------------------------------------------------------------------
 def test_prop_29_ledger_version_pre_resolve_exact_equivalence():
-    from screen_redact.ledger import resolve_analysis_to_boxes
-    from screen_redact.pipeline import spans_to_masks
+    from stream_shield.ledger import resolve_analysis_to_boxes
+    from stream_shield.pipeline import spans_to_masks
 
     led = SessionLedger()
     ln1 = OcrLine(Region(40, 100, 320, 20), "echo sk-live-alpha1234567890", 0.99)

@@ -40,7 +40,7 @@ class GpuClockLock:
             min_gr, min_mem = max(500, int(max_gr * 0.80)), max(500, int(max_mem * 0.90))
             self._locked_gr = _run_quiet(["nvidia-smi", "-lgc", f"{min_gr},{max_gr}"]).returncode == 0
             self._locked_mem = _run_quiet(["nvidia-smi", "-lmc", f"{min_mem},{max_mem}"]).returncode == 0
-            if not self._locked_gr and _run_quiet(["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOn"]).returncode == 0:
+            if not self._locked_gr and _run_quiet(["schtasks", "/Run", "/TN", "StreamShieldGpuBoostOn"]).returncode == 0:
                 deadline = time.monotonic() + 0.8
                 while time.monotonic() < deadline:
                     gq = _run_quiet(["nvidia-smi", "--query-gpu=clocks.gr", "--format=csv,noheader,nounits"], timeout=2)
@@ -53,7 +53,7 @@ class GpuClockLock:
     def __exit__(self, *_) -> None:
         with suppress(OSError, subprocess.SubprocessError):
             if self._used_task:
-                _run_quiet(["schtasks", "/Run", "/TN", "ScreenRedactGpuBoostOff"])
+                _run_quiet(["schtasks", "/Run", "/TN", "StreamShieldGpuBoostOff"])
             if self._locked_gr:
                 _run_quiet(["nvidia-smi", "-rgc"])
             if self._locked_mem:
@@ -94,7 +94,7 @@ def ensure_trt_dll_paths() -> None:
 
 def trt_available(ort) -> bool:
     global _TRT_OK
-    if os.environ.get("SCREEN_REDACT_NO_TRT", "").strip() == "1":
+    if os.environ.get("STREAM_SHIELD_NO_TRT", "").strip() == "1":
         return False
     if _TRT_OK is not None:
         return _TRT_OK
@@ -111,7 +111,7 @@ def trt_available(ort) -> bool:
 
 
 def trt_cache_dir(model_path: Path, subdir: str) -> Path:
-    base = os.environ.get("SCREEN_REDACT_TRT_CACHE", "").strip()
+    base = os.environ.get("STREAM_SHIELD_TRT_CACHE", "").strip()
     target = (Path(base) if base else (model_path.parent / ".trt_cache")) / subdir
     target.mkdir(parents=True, exist_ok=True)
     return target

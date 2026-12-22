@@ -1,4 +1,4 @@
-"""Unified ScreenRedactor pipeline (PP-OCRv5 det/rec + Ettin-2D + floor/lists + hover lock)."""
+"""Unified StreamShield pipeline (PP-OCRv5 det/rec + Ettin-2D + floor/lists + hover lock)."""
 
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ def spans_to_masks(lines: Sequence[OcrLine], spans: Sequence[TextSpan], width: i
     return Masks(merge_nearby_boxes(raw)) if raw else Masks(())
 
 
-class ScreenRedactor:
+class StreamShield:
     def __init__(
         self, model_dir: str | Path, *, device: str = "cuda", classifier_dir: str | Path | None = None,
         require_classifier: bool = False, blocklist_path: str | Path | None = None, allowlist_path: str | Path | None = None,

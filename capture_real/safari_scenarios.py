@@ -25,7 +25,7 @@ from .common import (
 )
 
 PUBLIC_CLEAN_URLS = (
-    ("github_repo", "https://github.com/yungalgo/screen-redact"),
+    ("github_repo", "https://github.com/yungalgo/stream-shield"),
     ("huggingface", "https://huggingface.co/jhu-clsp/ettin-encoder-32m"),
     ("hackernews", "https://news.ycombinator.com/"),
     ("python_docs", "https://docs.python.org/3/library/re.html"),

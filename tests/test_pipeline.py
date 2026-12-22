@@ -1,6 +1,6 @@
-from screen_redact.classifier import _is_non_pii_ui_artifact
-from screen_redact.pipeline import propagate_flagged_spans, spans_to_masks
-from screen_redact.types import OcrLine, Region, TextSpan
+from stream_shield.classifier import _is_non_pii_ui_artifact
+from stream_shield.pipeline import propagate_flagged_spans, spans_to_masks
+from stream_shield.types import OcrLine, Region, TextSpan
 
 
 def test_spans_to_masks_clamps_vertically_against_clean_neighbors():
@@ -26,7 +26,7 @@ def test_non_pii_ui_artifact_filters_code_types_clocks_and_clipped_noise():
     assert _is_non_pii_ui_artifact("uMom", "uMom", 0.72)
     assert _is_non_pii_ui_artifact("0O00 00OO 0000 0O00", "0O00 00OO 0000 0O00", 0.95)
     assert _is_non_pii_ui_artifact("N 97", "N 97", 0.92)
-    assert _is_non_pii_ui_artifact("github.com/yungalgo", "Repo: https://github.com/yungalgo/screen-redact", 0.99)
+    assert _is_non_pii_ui_artifact("github.com/yungalgo", "Repo: https://github.com/yungalgo/stream-shield", 0.99)
     assert _is_non_pii_ui_artifact("S=4", "MAX_WORKERS=4", 0.99)
     assert _is_non_pii_ui_artifact("@AirDrop", "@AirDrop", 0.95)
     assert _is_non_pii_ui_artifact("Applcatic", "Applcatic", 0.78)
@@ -49,7 +49,7 @@ def test_non_pii_ui_artifact_filters_code_types_clocks_and_clipped_noise():
 def test_classifier_pane_cache_keeps_line_index_alignment_when_1char_blobs_disappear():
     from collections import OrderedDict
 
-    from screen_redact.classifier import Ettin2DClassifier
+    from stream_shield.classifier import Ettin2DClassifier
 
     clf = Ettin2DClassifier.__new__(Ettin2DClassifier)
     clf.threshold = 0.55
@@ -66,7 +66,7 @@ def test_classifier_pane_cache_keeps_line_index_alignment_when_1char_blobs_disap
         # Flag only the last line ("API_TOKEN=secret123456") using a minimal mock EncodedScreen.
         import numpy as np
 
-        from screen_redact.encoding import EncodedScreen
+        from stream_shield.encoding import EncodedScreen
 
         idx = next(i for i, ln in enumerate(sub_lines) if "secret123456" in ln.text)
         enc = EncodedScreen(
@@ -104,7 +104,7 @@ def test_classifier_pane_cache_keeps_line_index_alignment_when_1char_blobs_disap
 def test_recognizer_spatial_pos_cache_tolerates_2px_jitter_but_invalidates_on_pixel_change():
     import numpy as np
 
-    from screen_redact.rec import Recognizer, _CachedReading
+    from stream_shield.rec import Recognizer, _CachedReading
 
     rec = Recognizer.__new__(Recognizer)
     rec.noise_tol = 8
@@ -134,7 +134,7 @@ def test_recognizer_spatial_pos_cache_tolerates_2px_jitter_but_invalidates_on_pi
 def test_recognizer_sig_cache_survives_vertical_scroll_and_hdmi_noise_but_invalidates_on_edit():
     import numpy as np
 
-    from screen_redact.rec import Recognizer, _CachedReading
+    from stream_shield.rec import Recognizer, _CachedReading
 
     rec = Recognizer.__new__(Recognizer)
     rec.noise_tol = 8
@@ -209,7 +209,7 @@ def test_hover_lock_survives_cursor_and_tint_but_clears_on_delete_or_scroll():
     import cv2
     import numpy as np
 
-    from screen_redact.pipeline import _box_still_present, _extract_ink_mask
+    from stream_shield.pipeline import _box_still_present, _extract_ink_mask
 
     # Render synthetic white-background text crop (like Safari / Fish Audio)
     orig = np.full((28, 260, 3), 255, dtype=np.uint8)
@@ -248,7 +248,7 @@ def test_hover_lock_survives_cursor_and_tint_but_clears_on_delete_or_scroll():
 
 
 def test_ui_counter_row_filter_blocks_stats_keeps_secrets():
-    from screen_redact.classifier import _is_non_pii_ui_artifact
+    from stream_shield.classifier import _is_non_pii_ui_artifact
 
     assert _is_non_pii_ui_artifact("683 | 2", "||| 683 | 2", 0.92) is True
     assert _is_non_pii_ui_artifact("1.6K | 11", "1.6K | 11", 0.95) is True
@@ -258,7 +258,7 @@ def test_ui_counter_row_filter_blocks_stats_keeps_secrets():
     assert _is_non_pii_ui_artifact("4821", "PIN: 4821", 0.95) is False
 
     # Pure-alphabetic >=3-hump PascalCase code identifiers stay visible unless on a secret line
-    assert _is_non_pii_ui_artifact("ScreenRedactGpuBoostOn", "Task ScreenRedactGpuBoostOn ready", 0.96) is True
+    assert _is_non_pii_ui_artifact("StreamShieldGpuBoostOn", "Task StreamShieldGpuBoostOn ready", 0.96) is True
     assert _is_non_pii_ui_artifact("GetConsoleScreenBufferInfo", "call GetConsoleScreenBufferInfo()", 0.96) is True
     assert _is_non_pii_ui_artifact("CorrectHorseBatteryStaple", "password=CorrectHorseBatteryStaple", 0.96) is False
 
@@ -269,8 +269,8 @@ def test_batched_multi_pane_classifier_runs_single_forward_pass():
 
     import numpy as np
 
-    from screen_redact.classifier import Ettin2DClassifier
-    from screen_redact.encoding import SpecialIds
+    from stream_shield.classifier import Ettin2DClassifier
+    from stream_shield.encoding import SpecialIds
 
     @dataclass
     class _FakeEnc:
@@ -333,8 +333,8 @@ def test_batched_multi_pane_classifier_runs_single_forward_pass():
 def test_settings_json_loader_and_allowlist_precedence(tmp_path):
     import json
 
-    from screen_redact.config import load_settings
-    from screen_redact.floor import load_allowlist, load_blocklist
+    from stream_shield.config import load_settings
+    from stream_shield.floor import load_allowlist, load_blocklist
 
     cfg_file = tmp_path / "settings.json"
     cfg_file.write_text(

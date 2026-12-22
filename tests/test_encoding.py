@@ -2,13 +2,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from screen_redact.encoding import (
+from stream_shield.encoding import (
     SpecialIds,
     build_padded_windows,
     encode_screen_lines,
     probs_to_spans,
 )
-from screen_redact.types import OcrLine, Region
+from stream_shield.types import OcrLine, Region
 
 
 @dataclass

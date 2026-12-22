@@ -21,7 +21,7 @@ from datagen.align_captures import align_injected_to_ocr_lines
 from datagen.augment import augment_ocr_record
 from datagen.identities import IdentityPool
 from datagen.synthetic_corpus import build_dev_hardneg_record, convert_nemotron_record
-from screen_redact.types import OcrLine, Region
+from stream_shield.types import OcrLine, Region
 
 
 def test_nemotron_strict_two_category_policy_filter():
@@ -64,7 +64,7 @@ def test_nemotron_strict_two_category_policy_filter():
 
 def test_maccy_swap_guard_atomic_wal_preservation_normal_and_on_exception(tmp_path: Path):
     maccy_dir = tmp_path / "Maccy"
-    backup_dir = tmp_path / "Maccy.bak_screen_redact"
+    backup_dir = tmp_path / "Maccy.bak_stream_shield"
     maccy_dir.mkdir()
     (maccy_dir / "Storage.sqlite").write_bytes(b"MAIN_DB_BYTES")
     (maccy_dir / "Storage.sqlite-wal").write_bytes(b"WAL_BYTES")

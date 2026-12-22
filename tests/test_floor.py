@@ -1,12 +1,12 @@
 from pathlib import Path
 
-from screen_redact.floor import (
+from stream_shield.floor import (
     load_blocklist,
     luhn_valid,
     scan_line_floor,
     scan_screen_floor,
 )
-from screen_redact.types import OcrLine, Region
+from stream_shield.types import OcrLine, Region
 
 
 def test_floor_catches_all_unambiguous_secrets():

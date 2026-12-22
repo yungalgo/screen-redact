@@ -26,7 +26,7 @@ from .common import (
 
 MACCY_APP_SUPPORT = Path.home() / "Library/Containers/org.p0deje.Maccy/Data/Library/Application Support"
 MACCY_DIR = MACCY_APP_SUPPORT / "Maccy"
-MACCY_BACKUP_DIR = MACCY_APP_SUPPORT / "Maccy.bak_screen_redact"
+MACCY_BACKUP_DIR = MACCY_APP_SUPPORT / "Maccy.bak_stream_shield"
 
 
 def _is_maccy_running() -> bool:

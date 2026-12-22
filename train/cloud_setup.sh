@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end Linux GPU VM training & knowledge-distillation script (NVIDIA L4 / A10G / 3090+).
-# Reproduces our screen-redact-32m model:
+# Reproduces our stream-shield-32m model:
 #   1. Generates synthetic developer/UI + NVIDIA Nemotron-PII corpus (strict 2-category policy)
 #   2. Trains Ettin-68M 2D teacher (optional if DISTILL=0)
-#   3. Distills screen-redact-32m student (Ettin-32M + 2D BBox embeddings) from the 68M teacher
+#   3. Distills stream-shield-32m student (Ettin-32M + 2D BBox embeddings) from the 68M teacher
 #   4. Exports GeGLU-safe mixed-FP16 ONNX with padded CUDA parity checks + SHA256SUMS
 set -euo pipefail
 
@@ -14,7 +14,7 @@ MODELS_DIR="${MODELS_DIR:-$REPO_ROOT/models}"
 DATA_DIR="${DATA_DIR:-$REPO_ROOT/data/synthetic}"
 EXTRA_TRAIN="${EXTRA_TRAIN:-}"       # Optional path to your own aligned real-capture train_aug.jsonl
 TEACHER_CKPT="${TEACHER_CKPT:-$REPO_ROOT/checkpoints/teacher_68m}"
-STUDENT_CKPT="${STUDENT_CKPT:-$REPO_ROOT/checkpoints/screen_redact_32m}"
+STUDENT_CKPT="${STUDENT_CKPT:-$REPO_ROOT/checkpoints/stream_shield_32m}"
 EXPORT_DIR="${EXPORT_DIR:-$MODELS_DIR/ettin_2d}"
 DISTILL="${DISTILL:-1}"              # 1 = 68M teacher -> 32M KD student (default), 0 = train 32M directly
 
@@ -63,7 +63,7 @@ if [ "$DISTILL" = "1" ]; then
     --backbone jhu-clsp/ettin-encoder-68m \
     --epochs 4 --batch-size 8 --grad-accum 2 --lr 4e-5 --pos-weight 8.0 --device cuda
 
-  echo "==> 4b. Distilling screen-redact-32m student from 68M teacher"
+  echo "==> 4b. Distilling stream-shield-32m student from 68M teacher"
   uv run --python 3.12 python -m train.train \
     --data "$DATA_DIR" "${EXTRA_ARGS[@]}" \
     --out "$STUDENT_CKPT" \
@@ -71,7 +71,7 @@ if [ "$DISTILL" = "1" ]; then
     --teacher "$TEACHER_CKPT" --distill-alpha 0.5 \
     --epochs 4 --batch-size 8 --grad-accum 2 --lr 5e-5 --pos-weight 8.0 --device cuda
 else
-  echo "==> 4. Training screen-redact-32m directly (DISTILL=0)"
+  echo "==> 4. Training stream-shield-32m directly (DISTILL=0)"
   uv run --python 3.12 python -m train.train \
     --data "$DATA_DIR" "${EXTRA_ARGS[@]}" \
     --out "$STUDENT_CKPT" \
@@ -85,4 +85,4 @@ uv run --python 3.12 python -m train.export_onnx \
   --out "$EXPORT_DIR" \
   --fp16-only
 
-echo "==> Done! Verified screen-redact-32m bundle ready in $EXPORT_DIR."
+echo "==> Done! Verified stream-shield-32m bundle ready in $EXPORT_DIR."

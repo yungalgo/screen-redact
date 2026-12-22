@@ -1,4 +1,4 @@
-"""Download and SHA-256 verify all 3 Apache-2.0 ONNX models for screen-redact."""
+"""Download and SHA-256 verify all 3 Apache-2.0 ONNX models for stream-shield."""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from screen_redact.det import DET_MODEL, DET_SHA256
-from screen_redact.rec import REC_MODEL, REC_SHA256
+from stream_shield.det import DET_MODEL, DET_SHA256
+from stream_shield.rec import REC_MODEL, REC_SHA256
 
 DET_URL = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx"
 REC_URL = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx"
-DEFAULT_RELEASE_BASE = "https://github.com/yungalgo/screen-redact/releases/download/v1.0.0"
+DEFAULT_RELEASE_BASE = "https://github.com/yungalgo/stream-shield/releases/download/v1.0.0"
 
 
 def _sha256(path: Path) -> str:
@@ -32,7 +32,7 @@ def _download(url: str, dst: Path, expected: str | None = None) -> None:
         return
     tmp = dst.with_suffix(dst.suffix + ".part")
     print(f"Downloading {dst.name} <- {url}")
-    req = urllib.request.Request(url, headers={"User-Agent": "screen-redact-downloader/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "stream-shield-downloader/1.0"})
     with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
         shutil.copyfileobj(resp, out, length=1 << 20)
     got = _sha256(tmp)
@@ -44,7 +44,7 @@ def _download(url: str, dst: Path, expected: str | None = None) -> None:
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Download and verify screen-redact ONNX models")
+    p = argparse.ArgumentParser(description="Download and verify stream-shield ONNX models")
     p.add_argument("--out", type=Path, default=Path("models"))
     p.add_argument("--release-base", type=str, default=DEFAULT_RELEASE_BASE)
     p.add_argument("--ocr-only", action="store_true")

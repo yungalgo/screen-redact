@@ -1,8 +1,8 @@
 """CLI runner for VibeStreamBench.
 
 Usage:
-    python -m bench.run --adapters screen-redact regex-floor --device cpu
-    python -m bench.run --adapters screen-redact regex-floor presidio gliner-pii --device cuda --out results.json
+    python -m bench.run --adapters stream-shield regex-floor --device cpu
+    python -m bench.run --adapters stream-shield regex-floor presidio gliner-pii --device cuda --out results.json
 """
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from pathlib import Path
 
 import cv2
 
-from screen_redact.live import WinTimerResolution
-from screen_redact.trt import GpuClockLock
+from stream_shield.live import WinTimerResolution
+from stream_shield.trt import GpuClockLock
 
 from .adapters import create_adapter
 from .clips import build_clips
@@ -84,9 +84,9 @@ def format_markdown_table(reports: list[dict]) -> str:
 
 def main() -> None:
     p = argparse.ArgumentParser(description="VibeStreamBench: 2560x1440 live vibecoding stream redaction benchmark")
-    p.add_argument("--adapters", nargs="+", default=["screen-redact", "regex-floor"], help="Adapters to evaluate")
+    p.add_argument("--adapters", nargs="+", default=["stream-shield", "regex-floor"], help="Adapters to evaluate")
     p.add_argument("--clips", nargs="*", default=None, help="Optional clip name prefixes to filter")
-    p.add_argument("--model-dir", type=Path, default=Path(os.environ.get("SCREEN_REDACT_MODEL_DIR", "models")))
+    p.add_argument("--model-dir", type=Path, default=Path(os.environ.get("STREAM_SHIELD_MODEL_DIR", "models")))
     p.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     p.add_argument("--gliner-model", default="urchade/gliner_multi_pii-v1")
     p.add_argument("--gliner2-model", default="fastino/gliner2-base-v1")

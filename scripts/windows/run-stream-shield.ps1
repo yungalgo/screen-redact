@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Launch screen-redact live DirectShow capture -> fail-closed Gate -> OBS Screen Redact source.
+    Launch stream-shield live DirectShow capture -> fail-closed Gate -> OBS Stream Shield source.
 .EXAMPLE
-    .\scripts\windows\run-screen-redact.ps1 -Check
-    .\scripts\windows\run-screen-redact.ps1 -Capture -Device "AVerMedia HD Capture GC573 1"
+    .\scripts\windows\run-stream-shield.ps1 -Check
+    .\scripts\windows\run-stream-shield.ps1 -Capture -Device "AVerMedia HD Capture GC573 1"
 #>
 param(
     [switch]$Slate,
@@ -35,21 +35,21 @@ $trtLib = Join-Path $SitePkgs "tensorrt_libs"
 if (Test-Path $trtLib) { $nvBins = @($trtLib) + @($nvBins) }
 if ($nvBins) { $env:PATH = (($nvBins -join ";") + ";" + $env:PATH) }
 
-$env:SCREEN_REDACT_MODEL_DIR = (Resolve-Path (Join-Path $Root "models")).Path
-$env:SCREEN_REDACT_CLASSIFIER_DIR = (Resolve-Path (Join-Path $Root "models\ettin_2d")).Path
+$env:STREAM_SHIELD_MODEL_DIR = (Resolve-Path (Join-Path $Root "models")).Path
+$env:STREAM_SHIELD_CLASSIFIER_DIR = (Resolve-Path (Join-Path $Root "models\ettin_2d")).Path
 $blocklist = Join-Path $Root "blocklist.txt"
-if (Test-Path $blocklist) { $env:SCREEN_REDACT_BLOCKLIST = $blocklist }
+if (Test-Path $blocklist) { $env:STREAM_SHIELD_BLOCKLIST = $blocklist }
 $allowlist = Join-Path $Root "allowlist.txt"
-if (Test-Path $allowlist) { $env:SCREEN_REDACT_ALLOWLIST = $allowlist }
+if (Test-Path $allowlist) { $env:STREAM_SHIELD_ALLOWLIST = $allowlist }
 
 if ($Check) {
-    & $VenvPython -m screen_redact.live --check
+    & $VenvPython -m stream_shield.live --check
     exit $LASTEXITCODE
 }
 
-# PowerShell 5.1 & 7+ compatible CSPRNG channel ID synced to %LOCALAPPDATA%\screen-redact\channel.txt
-# so the OBS "Screen Redact" source auto-connects with zero copy-pasting when Channel ID is blank.
-$autoDir = Join-Path $env:LOCALAPPDATA "screen-redact"
+# PowerShell 5.1 & 7+ compatible CSPRNG channel ID synced to %LOCALAPPDATA%\stream-shield\channel.txt
+# so the OBS "Stream Shield" source auto-connects with zero copy-pasting when Channel ID is blank.
+$autoDir = Join-Path $env:LOCALAPPDATA "stream-shield"
 $autoChannelFile = Join-Path $autoDir "channel.txt"
 $localChannelFile = Join-Path $Root "channel.txt"
 
@@ -65,16 +65,16 @@ if (Test-Path $localChannelFile) {
 }
 if (-not (Test-Path $autoDir)) { New-Item -ItemType Directory -Force -Path $autoDir | Out-Null }
 Set-Content -Path $autoChannelFile -Value $ch -Encoding ASCII -NoNewline
-$env:SCREEN_REDACT_CHANNEL = $ch
+$env:STREAM_SHIELD_CHANNEL = $ch
 
 switch ($MaskColor) {
-    "slate" { $env:SCREEN_REDACT_MASK_RGB = "26,30,34"; $env:SCREEN_REDACT_MASK_BORDER_RGB = "64,72,80" }
-    "red"   { $env:SCREEN_REDACT_MASK_RGB = "180,24,24"; $env:SCREEN_REDACT_MASK_BORDER_RGB = "255,90,90" }
-    "black" { $env:SCREEN_REDACT_MASK_RGB = "0,0,0"; $env:SCREEN_REDACT_MASK_BORDER_RGB = "0,0,0" }
+    "slate" { $env:STREAM_SHIELD_MASK_RGB = "26,30,34"; $env:STREAM_SHIELD_MASK_BORDER_RGB = "64,72,80" }
+    "red"   { $env:STREAM_SHIELD_MASK_RGB = "180,24,24"; $env:STREAM_SHIELD_MASK_BORDER_RGB = "255,90,90" }
+    "black" { $env:STREAM_SHIELD_MASK_RGB = "0,0,0"; $env:STREAM_SHIELD_MASK_BORDER_RGB = "0,0,0" }
 }
 
 if ($Slate) {
-    & $VenvPython -m screen_redact.live --slate
+    & $VenvPython -m stream_shield.live --slate
     exit $LASTEXITCODE
 }
 
@@ -86,11 +86,11 @@ if (-not $Capture) {
 $ffmpeg = (Get-Command ffmpeg -ErrorAction SilentlyContinue).Source
 if (-not $ffmpeg) { throw "ffmpeg.exe not found on PATH. Install with: winget install Gyan.FFmpeg" }
 
-$env:SCREEN_REDACT_FFMPEG = $ffmpeg
-$env:SCREEN_REDACT_CAPTURE_NAME = $Device
-$env:SCREEN_REDACT_CAPTURE_FPS = "$CaptureFps"
+$env:STREAM_SHIELD_FFMPEG = $ffmpeg
+$env:STREAM_SHIELD_CAPTURE_NAME = $Device
+$env:STREAM_SHIELD_CAPTURE_FPS = "$CaptureFps"
 
-$pyArgs = @("-m", "screen_redact.live", "--capture")
+$pyArgs = @("-m", "stream_shield.live", "--capture")
 if ($DebugOverlay) { $pyArgs += "--debug-overlay" }
 & $VenvPython @pyArgs
 exit $LASTEXITCODE

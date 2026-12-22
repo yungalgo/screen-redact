@@ -20,7 +20,7 @@ from .common import (
     run_applescript,
 )
 
-SANDBOX_ROOT = Path("/tmp/screen_redact_finder_sandbox")
+SANDBOX_ROOT = Path("/tmp/stream_shield_finder_sandbox")
 
 
 def build_finder_sandbox(root: Path, pool: IdentityPool, rng: random.Random) -> dict[str, dict]:
@@ -31,7 +31,7 @@ def build_finder_sandbox(root: Path, pool: IdentityPool, rng: random.Random) -> 
     mixed_dir.mkdir(parents=True)
 
     clean_files = {
-        "README.md": f"# screen-redact\n\nBuild: {random_build_tag(rng)}\nAll 37 tests pass.\nhttp://127.0.0.1:8765/health\n",
+        "README.md": f"# stream-shield\n\nBuild: {random_build_tag(rng)}\nAll 37 tests pass.\nhttp://127.0.0.1:8765/health\n",
         "AppModel.swift": "\n".join(pick_code_lines(rng, 22)) + "\n",
         "HeroSection.tsx": "\n".join(pick_code_lines(rng, 20)) + "\n",
         "runtime.env.example": "\n".join(HARMLESS_ENV_LINES) + "\n",

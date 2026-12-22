@@ -1,9 +1,9 @@
-from screen_redact.ordering import (
+from stream_shield.ordering import (
     merge_same_row_lines,
     order_lines,
     split_spatial_panes,
 )
-from screen_redact.types import CharSpan, OcrLine, Region
+from stream_shield.types import CharSpan, OcrLine, Region
 
 
 def test_split_pane_xy_cut_keeps_left_and_right_panes_contiguous():

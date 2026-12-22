@@ -24,7 +24,7 @@ import numpy as np
 from .config import Settings, load_settings
 from .debug_hud import render_debug_overlay
 from .gate import Gate, Output
-from .pipeline import ScreenRedactor
+from .pipeline import StreamShield
 from .publish import HEIGHT, WIDTH, Publisher
 from .trt import GpuClockLock
 
@@ -94,7 +94,7 @@ def resolve_dshow_index(ffmpeg_exe: str, device: str) -> int:
 
 
 def stream_dshow(
-    scanner: ScreenRedactor, publisher: Publisher, device_index: int, delay_ms: int, *,
+    scanner: StreamShield, publisher: Publisher, device_index: int, delay_ms: int, *,
     capture_fps: int = 60, noise_tol: int = 12, max_pending: int | None = None,
     debug_overlay: bool = False, settings: Settings | None = None,
 ):
@@ -191,15 +191,15 @@ def stream_dshow(
 
 
 def resolve_channel_id() -> str:
-    """Resolve private 32-hex OBS channel ID, auto-creating in %LOCALAPPDATA%\\screen-redact\\channel.txt on Windows."""
-    if (env_ch := os.environ.get("SCREEN_REDACT_CHANNEL", "").strip()):
+    """Resolve private 32-hex OBS channel ID, auto-creating in %LOCALAPPDATA%\\stream-shield\\channel.txt on Windows."""
+    if (env_ch := os.environ.get("STREAM_SHIELD_CHANNEL", "").strip()):
         return env_ch
     if (local := Path("channel.txt")).is_file():
         ch = local.read_text(encoding="utf-8").strip()
         if re.fullmatch(r"[a-f0-9]{32}", ch):
             return ch
     if sys.platform == "win32" and (appdata := os.environ.get("LOCALAPPDATA", "").strip()):
-        auto = Path(appdata) / "screen-redact" / "channel.txt"
+        auto = Path(appdata) / "stream-shield" / "channel.txt"
         if auto.is_file():
             ch = auto.read_text(encoding="utf-8").strip()
             if re.fullmatch(r"[a-f0-9]{32}", ch):
@@ -208,11 +208,11 @@ def resolve_channel_id() -> str:
         auto.parent.mkdir(parents=True, exist_ok=True)
         auto.write_text(ch, encoding="ascii")
         return ch
-    return required_env("SCREEN_REDACT_CHANNEL")
+    return required_env("STREAM_SHIELD_CHANNEL")
 
 
 def main():
-    p = argparse.ArgumentParser(description="screen-redact live OBS runner")
+    p = argparse.ArgumentParser(description="stream-shield live OBS runner")
     for flag in ("--check", "--slate", "--capture", "--require-classifier", "--allow-floor-only", "--debug-overlay"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--settings", type=Path, default=None)
@@ -225,9 +225,9 @@ def main():
     cfg = load_settings(args.settings)
     # Fail-closed default: always require the neural Ettin-2D classifier unless explicitly opted out.
     req_cls = not args.allow_floor_only
-    scanner = ScreenRedactor(
-        required_env("SCREEN_REDACT_MODEL_DIR"),
-        classifier_dir=os.environ.get("SCREEN_REDACT_CLASSIFIER_DIR", "").strip() or None,
+    scanner = StreamShield(
+        required_env("STREAM_SHIELD_MODEL_DIR"),
+        classifier_dir=os.environ.get("STREAM_SHIELD_CLASSIFIER_DIR", "").strip() or None,
         require_classifier=req_cls,
         blocklist_path=cfg.blocklist_path, allowlist_path=cfg.allowlist_path,
         blocklist_required=cfg.blocklist_required, allowlist_required=cfg.allowlist_required,
@@ -240,10 +240,10 @@ def main():
         det_ep = "TensorRT" if scanner.detector._trt_sess is not None else scanner.detector.any_session.get_providers()[0]
         rec_ep = "TensorRT" if scanner.recognizer._is_trt else scanner.recognizer.session.get_providers()[0]
         cls_ep = scanner.classifier.session.get_providers()[0] if scanner.classifier else "disabled"
-        print(f"Providers: det={det_ep}, rec={rec_ep}, screen-redact-32m={cls_ep}")
+        print(f"Providers: det={det_ep}, rec={rec_ep}, stream-shield-32m={cls_ep}")
         if scanner.detector.device == "cuda" and "TensorrtExecutionProvider" not in cls_ep and det_ep != "TensorRT":
             print("Note: TensorRT runtime not detected (running CUDA EP). Install `--extra runtime-trt` for 2-3x lower latency.", file=sys.stderr)
-        print(f"Model and synthetic redaction check passed ({'screen-redact-32m + floor' if scanner.classifier else 'floor-only'}). Capture is off.")
+        print(f"Model and synthetic redaction check passed ({'stream-shield-32m + floor' if scanner.classifier else 'floor-only'}). Capture is off.")
         return
     if args.slate:
         from .slate import play
@@ -253,8 +253,8 @@ def main():
         return
     try:
         with Publisher(resolve_channel_id()) as sink:
-            idx = resolve_dshow_index(required_env("SCREEN_REDACT_FFMPEG"), required_env("SCREEN_REDACT_CAPTURE_NAME"))
-            stream_dshow(scanner, sink, idx, cfg.delay_ms, capture_fps=int(os.environ.get("SCREEN_REDACT_CAPTURE_FPS", str(cfg.fps)).strip() or str(cfg.fps)), debug_overlay=args.debug_overlay, settings=cfg)
+            idx = resolve_dshow_index(required_env("STREAM_SHIELD_FFMPEG"), required_env("STREAM_SHIELD_CAPTURE_NAME"))
+            stream_dshow(scanner, sink, idx, cfg.delay_ms, capture_fps=int(os.environ.get("STREAM_SHIELD_CAPTURE_FPS", str(cfg.fps)).strip() or str(cfg.fps)), debug_overlay=args.debug_overlay, settings=cfg)
     finally:
         scanner.reset()
 

@@ -8,7 +8,7 @@
 OBS_DECLARE_MODULE()
 
 namespace {
-using namespace screen_redact;
+using namespace stream_shield;
 struct Input {
     Reader reader;
     std::mutex guard;
@@ -65,10 +65,10 @@ struct Input {
 
 bool obs_module_load(void) {
     static obs_source_info source{};
-    source.id = "screen_redact_input";
+    source.id = "stream_shield_input";
     source.type = OBS_SOURCE_TYPE_INPUT;
     source.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CUSTOM_DRAW;
-    source.get_name = [](void *) { return "Screen Redact"; };
+    source.get_name = [](void *) { return "Stream Shield"; };
     source.create = [](obs_data_t *settings, obs_source_t *source) -> void * {
         try {
             auto data = std::make_unique<Input>();
@@ -77,7 +77,7 @@ bool obs_module_load(void) {
             // Expose only the presentation counter. No image or OCR data.
             proc_handler_add(
                 obs_source_get_proc_handler(source),
-                "void screen_redact_state(out int serial)",
+                "void stream_shield_state(out int serial)",
                 [](void *p, calldata_t *out) {
                     auto n = static_cast<Input *>(p)->displayed.load();
                     calldata_set_int(out, "serial", static_cast<long long>(n));
@@ -89,8 +89,8 @@ bool obs_module_load(void) {
         }
     };
     source.destroy = [](void *p) { delete static_cast<Input *>(p); };
-    source.get_width = [](void *) { return screen_redact::width; };
-    source.get_height = [](void *) { return screen_redact::height; };
+    source.get_width = [](void *) { return stream_shield::width; };
+    source.get_height = [](void *) { return stream_shield::height; };
     source.get_properties = [](void *) {
         auto *p = obs_properties_create();
         obs_properties_add_text(p, "channel", "Local channel ID (leave blank for auto)", OBS_TEXT_PASSWORD);

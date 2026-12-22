@@ -15,7 +15,7 @@ import onnxruntime as ort
 import torch
 from onnx import helper, numpy_helper
 
-from screen_redact.encoding import DEFAULT_BUCKETS
+from stream_shield.encoding import DEFAULT_BUCKETS
 
 from .model import Ettin2DForPII
 

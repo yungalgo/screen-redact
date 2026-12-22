@@ -1,10 +1,10 @@
 ﻿<#
 .SYNOPSIS
-    One-time elevated setup so non-admin desktop launches of screen-redact lock NVIDIA boost clocks
+    One-time elevated setup so non-admin desktop launches of stream-shield lock NVIDIA boost clocks
     without UAC prompts (preventing Windows PowerMizer P8 210 MHz throttling during live streaming).
 .NOTES
     Run once in an Administrator PowerShell window. Clocks are automatically reset to default when
-    screen-redact exits.
+    stream-shield exits.
     Security: Tasks invoke the immutable system nvidia-smi.exe directly — NO script files are
     written to any user-writable directory.
 #>
@@ -56,21 +56,21 @@ $offActions = @(
     (New-ScheduledTaskAction -Execute $smiPath -Argument "-rmc")
 )
 
-Register-ScheduledTask -TaskName "ScreenRedactGpuBoostOn" `
+Register-ScheduledTask -TaskName "StreamShieldGpuBoostOn" `
     -Action $onActions -Principal $principal -Settings $settings -Force | Out-Null
 
-Register-ScheduledTask -TaskName "ScreenRedactGpuBoostOff" `
+Register-ScheduledTask -TaskName "StreamShieldGpuBoostOff" `
     -Action $offActions -Principal $principal -Settings $settings -Force | Out-Null
 
 # Grant Task Scheduler COM Execute (GRGX) permission directly to the local user SID so non-admin
-# launches can trigger ScreenRedactGpuBoostOn/Off with zero UAC prompts.
+# launches can trigger StreamShieldGpuBoostOn/Off with zero UAC prompts.
 $sid = (New-Object System.Security.Principal.NTAccount($User)).Translate(
     [System.Security.Principal.SecurityIdentifier]
 ).Value
 $svc = New-Object -ComObject "Schedule.Service"
 $svc.Connect()
 $folder = $svc.GetFolder("\")
-foreach ($name in @("ScreenRedactGpuBoostOn", "ScreenRedactGpuBoostOff")) {
+foreach ($name in @("StreamShieldGpuBoostOn", "StreamShieldGpuBoostOff")) {
     $task = $folder.GetTask($name)
     $sddl = $task.GetSecurityDescriptor(0xF)
     if ($sddl -notlike "*$sid*") {

@@ -68,7 +68,7 @@ MACCY_CLEAN_ENTRIES: tuple[str, ...] = (
     "Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass", "export CUDA_VISIBLE_DEVICES=0",
     "Still the angles are a little weird, let's keep the flat layout.", "Worked for 2m 56s • 3:57 PM",
     "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae", "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-    "ping -n 1 127.0.0.1", "https://github.com/yungalgo/screen-redact/issues/14", "python -m screen_redact.live --check",
+    "ping -n 1 127.0.0.1", "https://github.com/yungalgo/stream-shield/issues/14", "python -m stream_shield.live --check",
 )
 
 EMPTY_FORM_PLACEHOLDERS: tuple[tuple[str, str], ...] = (

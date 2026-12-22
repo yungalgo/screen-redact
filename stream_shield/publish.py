@@ -1,4 +1,4 @@
-"""Four-slot Windows shared-memory frame bus for the native OBS Screen Redact source."""
+"""Four-slot Windows shared-memory frame bus for the native OBS Stream Shield source."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from .gate import Output
 
 WIDTH, HEIGHT = 2560, 1440
 HEADER = struct.Struct("<8sIIQQ")
-MAGIC = b"SRSAFE01"
+MAGIC = b"SSSAFE01"
 SLOTS = 4
 ENTRY = struct.Struct("<QQ")
 PIXELS = HEADER.size + SLOTS * ENTRY.size
@@ -87,7 +87,7 @@ class Publisher:
         self._last = -1
         self._previous = None
         self._previous_frame: np.ndarray | None = None
-        self._bus = _Win("screen-redact-" + channel)
+        self._bus = _Win("stream-shield-" + channel)
         try:
             self.black()
         except BaseException:

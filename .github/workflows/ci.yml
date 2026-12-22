@@ -18,7 +18,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --python 3.12 --extra runtime-cpu --extra datagen --extra dev
       - name: Lint (ruff)
-        run: uv run ruff check screen_redact datagen capture_real train scripts bench tests
+        run: uv run ruff check stream_shield datagen capture_real train scripts bench tests
       - name: Unit, Z3 formal proofs, and Hypothesis property tests
         run: uv run pytest -v
 
@@ -26,24 +26,24 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build screen-redact-obs.dll
+      - name: Build stream-shield-obs.dll
         shell: pwsh
         run: .\obs\build-obs-dll.ps1 -NoInstall -DownloadObsDll
       - name: Verify DLL export and package zip
         shell: pwsh
         run: |
-          $dll = "obs\build\screen-redact-obs.dll"
+          $dll = "obs\build\stream-shield-obs.dll"
           if (-not (Test-Path $dll)) { throw "Missing $dll" }
-          New-Item -ItemType Directory -Force -Path dist\screen-redact-obs | Out-Null
-          Copy-Item $dll dist\screen-redact-obs\
-          Copy-Item obs\LICENSE dist\screen-redact-obs\LICENSE.txt
-          Compress-Archive -Path dist\screen-redact-obs\* -DestinationPath dist\screen-redact-obs-win64.zip -Force
-          $hash = (Get-FileHash dist\screen-redact-obs-win64.zip -Algorithm SHA256).Hash.ToLower()
-          [IO.File]::WriteAllText("$PWD\dist\screen-redact-obs-win64.zip.sha256", "$hash  screen-redact-obs-win64.zip`n")
-          Get-Content dist\screen-redact-obs-win64.zip.sha256
+          New-Item -ItemType Directory -Force -Path dist\stream-shield-obs | Out-Null
+          Copy-Item $dll dist\stream-shield-obs\
+          Copy-Item obs\LICENSE dist\stream-shield-obs\LICENSE.txt
+          Compress-Archive -Path dist\stream-shield-obs\* -DestinationPath dist\stream-shield-obs-win64.zip -Force
+          $hash = (Get-FileHash dist\stream-shield-obs-win64.zip -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD\dist\stream-shield-obs-win64.zip.sha256", "$hash  stream-shield-obs-win64.zip`n")
+          Get-Content dist\stream-shield-obs-win64.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: screen-redact-obs-win64
+          name: stream-shield-obs-win64
           path: |
-            dist/screen-redact-obs-win64.zip
-            dist/screen-redact-obs-win64.zip.sha256
+            dist/stream-shield-obs-win64.zip
+            dist/stream-shield-obs-win64.zip.sha256

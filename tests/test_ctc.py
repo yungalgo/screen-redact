@@ -1,12 +1,12 @@
 import numpy as np
 
-from screen_redact.ctc import (
+from stream_shield.ctc import (
     decode_ctc_with_spans,
     merge_nearby_boxes,
     span_to_box,
     stitch_tiled_lines,
 )
-from screen_redact.types import CharSpan, OcrLine, Region
+from stream_shield.types import CharSpan, OcrLine, Region
 
 
 def test_ctc_decode_collapses_repeats_and_maps_pixel_bounds():

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from screen_redact.gate import Gate, Masks, paint
+from stream_shield.gate import Gate, Masks, paint
 
 FIRST = b"raw-contents"
 SECOND = FIRST[:-1] + b"!"
@@ -168,7 +168,7 @@ class BufferTests(unittest.TestCase):
             return COVER
 
         with (
-            patch("screen_redact.gate.perf_counter_ns", side_effect=lambda: clock[0]),
+            patch("stream_shield.gate.perf_counter_ns", side_effect=lambda: clock[0]),
             build(scan, 100) as stream,
         ):
             stream.submit(FIRST)
@@ -334,8 +334,8 @@ class BufferTests(unittest.TestCase):
     def test_publisher_accepts_held_safe_frame_and_covers_errors(self):
         from time import perf_counter_ns
 
-        from screen_redact.gate import Output
-        from screen_redact.publish import HEIGHT, WIDTH, Publisher
+        from stream_shield.gate import Output
+        from stream_shield.publish import HEIGHT, WIDTH, Publisher
 
         pub = Publisher.__new__(Publisher)
         pub._staging = np.zeros((HEIGHT, WIDTH, 4), np.uint8)

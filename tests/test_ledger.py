@@ -2,10 +2,10 @@ from time import sleep
 
 import numpy as np
 
-from screen_redact.gate import Gate
-from screen_redact.ledger import FrameAnalysis, SessionLedger, resolve_analysis_to_boxes
-from screen_redact.pipeline import spans_to_masks
-from screen_redact.types import OcrLine, Region, TextSpan
+from stream_shield.gate import Gate
+from stream_shield.ledger import FrameAnalysis, SessionLedger, resolve_analysis_to_boxes
+from stream_shield.pipeline import spans_to_masks
+from stream_shield.types import OcrLine, Region, TextSpan
 
 
 def test_ledger_retroactively_masks_typing_prefixes_and_duplicates_in_gate():

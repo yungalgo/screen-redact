@@ -14,7 +14,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from transformers import AutoTokenizer
 
-from screen_redact.encoding import (
+from stream_shield.encoding import (
     DEFAULT_BUCKETS,
     build_padded_windows,
     encode_screen_lines,

@@ -18,7 +18,7 @@ def images():
     base = np.full((HEIGHT, WIDTH, 3), (46, 34, 27), np.uint8)
     for title, y, scale, color in (
         ("LOCAL CHECK", 256, 1.5, (188, 221, 103)),
-        ("screen-redact", 455, 3.2, (251, 249, 246)),
+        ("stream-shield", 455, 3.2, (251, 249, 246)),
         ("Synthetic video only", 1160, 1.35, (183, 178, 174)),
     ):
         cv2.putText(base, title, (220, y), cv2.FONT_HERSHEY_SIMPLEX, scale, color, 3, cv2.LINE_AA)

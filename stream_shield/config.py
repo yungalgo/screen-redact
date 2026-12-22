@@ -50,7 +50,7 @@ def _rgb(val, name: str, *, allow_none: bool = False) -> tuple[int, int, int] | 
 
 
 def load_settings(path: str | Path | None = None) -> Settings:
-    env_p = os.environ.get("SCREEN_REDACT_SETTINGS", "").strip()
+    env_p = os.environ.get("STREAM_SHIELD_SETTINGS", "").strip()
     explicit = path is not None or bool(env_p)
     cfg_p = Path(path) if path is not None else (Path(env_p) if env_p else DEFAULT_SETTINGS_PATH)
     if explicit and not cfg_p.is_file():
@@ -66,15 +66,15 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if thr is not None and not 0.01 <= thr <= 0.99:
         raise ValueError("threshold must be between 0.01 and 0.99")
 
-    env_bl = os.environ.get("SCREEN_REDACT_BLOCKLIST", "").strip()
-    env_al = os.environ.get("SCREEN_REDACT_ALLOWLIST", "").strip()
+    env_bl = os.environ.get("STREAM_SHIELD_BLOCKLIST", "").strip()
+    env_al = os.environ.get("STREAM_SHIELD_ALLOWLIST", "").strip()
     raw_bl, raw_al = raw.get("blocklist_path", "blocklist.txt"), raw.get("allowlist_path", "allowlist.txt")
     bl = env_bl or raw_bl
     al = env_al or raw_al
     bl_req = bool(env_bl) or (bool(raw_bl) and str(raw_bl).strip() != "blocklist.txt")
     al_req = bool(env_al) or (bool(raw_al) and str(raw_al).strip() != "allowlist.txt")
-    fill = _rgb(os.environ.get("SCREEN_REDACT_MASK_RGB", "").strip() or raw.get("mask_fill_rgb", (26, 30, 34)), "mask_fill_rgb")
-    border = _rgb(os.environ.get("SCREEN_REDACT_MASK_BORDER_RGB", "").strip() or raw.get("mask_border_rgb", (64, 72, 80)), "mask_border_rgb", allow_none=True)
+    fill = _rgb(os.environ.get("STREAM_SHIELD_MASK_RGB", "").strip() or raw.get("mask_fill_rgb", (26, 30, 34)), "mask_fill_rgb")
+    border = _rgb(os.environ.get("STREAM_SHIELD_MASK_BORDER_RGB", "").strip() or raw.get("mask_border_rgb", (64, 72, 80)), "mask_border_rgb", allow_none=True)
     assert fill is not None
     return Settings(
         delay_ms=delay_ms,

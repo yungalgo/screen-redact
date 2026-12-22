@@ -110,8 +110,8 @@ CLEAN_PROSE_SNIPPETS = (
     "across", "Still the angles are a little weird, let's keep the flat layout.",
     "Worked for 2m 56s • 3:57 PM", "Thought for 1m 15s (ctrl+o to expand)",
     "All 37 unit tests passed in 2.28s.", "Render pipeline: 2560x1440 @ 30fps | VRAM 1.4 GB | Status: READY",
-    "https://github.com/yungalgo/screen-redact", "https://huggingface.co/jhu-clsp/ettin-encoder-32m",
-    "http://127.0.0.1:8765/health", "Saved output to /Users/alex/repos/screen-redact/README.md",
+    "https://github.com/yungalgo/stream-shield", "https://huggingface.co/jhu-clsp/ettin-encoder-32m",
+    "http://127.0.0.1:8765/health", "Saved output to /Users/alex/repos/stream-shield/README.md",
     "Hey Alex, can you check HeroSection.tsx before we merge main?", "Let's push the branch once ruff and pytest pass cleanly.",
 )
 

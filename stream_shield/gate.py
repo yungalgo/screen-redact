@@ -126,7 +126,7 @@ class Gate:
         self.accepted = self.analyzed = self.failures = self.expired = self.peak_slots = 0
         self._in_flight = self._in_flight_start_ns = 0
         self.last_error_type, self._ended, self._cancel, self._usable, self._started = "", False, False, False, Event()
-        self._thread = Thread(target=self._worker, args=(prepare,), name="screen-redact-worker", daemon=True)
+        self._thread = Thread(target=self._worker, args=(prepare,), name="stream-shield-worker", daemon=True)
         self._thread.start()
         if prepare is not None and (not self._started.wait(120) or not self._usable):
             self.close()

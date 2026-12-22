@@ -12,11 +12,11 @@ from pathlib import Path
 
 import cv2
 
-from screen_redact.det import DET_MODEL, Detector
-from screen_redact.ledger import ocr_fold
-from screen_redact.ordering import order_lines
-from screen_redact.rec import REC_MODEL, Recognizer
-from screen_redact.types import OcrLine
+from stream_shield.det import DET_MODEL, Detector
+from stream_shield.ledger import ocr_fold
+from stream_shield.ordering import order_lines
+from stream_shield.rec import REC_MODEL, Recognizer
+from stream_shield.types import OcrLine
 
 
 def _merge_intervals(spans: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:

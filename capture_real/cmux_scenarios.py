@@ -45,9 +45,9 @@ def render_agent_transcript(agent: str, pool: IdentityPool, rng: random.Random, 
     add = lambda t, c: inj.append({"text": t, "category": c})
 
     headers = {
-        "agy": [f"{BG_BAR}{WHT} antigravity-cli {GRY}│{CYN} /Users/alex/repos/screen-redact {GRY}│{YLW} auto · xhigh {RST}", "", f"{GRY}○ Thought for {rng.randint(12, 95)}s{RST}", f"{BLU}▸ Running:{RST} {WHT}uv run pytest -v{RST}"],
+        "agy": [f"{BG_BAR}{WHT} antigravity-cli {GRY}│{CYN} /Users/alex/repos/stream-shield {GRY}│{YLW} auto · xhigh {RST}", "", f"{GRY}○ Thought for {rng.randint(12, 95)}s{RST}", f"{BLU}▸ Running:{RST} {WHT}uv run pytest -v{RST}"],
         "codex": [f"{BOLD}{WHT}OpenAI Codex{RST} {GRY}v0.21 • main{RST}", f"{GRY}{rule}{RST}", f"{GRN}• Worked for 2m 18s{RST}", f"{WHT}• Ran{RST} {CYN}git diff --stat && pytest -q{RST}"],
-        "claude_code": [f"{MAG}╭─ Claude Code{RST} {GRY}opus-4.6 · /Users/alex/repos/screen-redact (main){RST}", f"{GRY}○ Thought for 1m 20s{RST}", f"{GRN}●{RST} {BOLD}Bash{RST}({CYN}git status --short{RST})"],
+        "claude_code": [f"{MAG}╭─ Claude Code{RST} {GRY}opus-4.6 · /Users/alex/repos/stream-shield (main){RST}", f"{GRY}○ Thought for 1m 20s{RST}", f"{GRN}●{RST} {BOLD}Bash{RST}({CYN}git status --short{RST})"],
         "omp": [f"{CYN}◆ omp{RST} {GRY}session:{sha[:8]} │ cwd:~/repos/stream{RST}", f"{GRY}{rule}{RST}", f"{YLW}[tool:shell]{RST} {WHT}Inspecting deployment logs{RST}"],
     }
     out = [*headers.get(agent, headers["omp"]), ""]

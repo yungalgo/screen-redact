@@ -1,14 +1,14 @@
 <div align="center">
 
-# screen-redact
+# Stream Shield
 
 **Real-time, fail-closed secret & PII redaction for vibecoding livestreams in OBS (2560x1440 @ 60 FPS).**
 
-**`10.1 ms` p50 / `31.5 ms` p95** on RTX 3090 | **`100.0%` recall, `0` flickers** on VibeStreamBench | **`0` blackouts** at `49 ms` buffer
+**`10.1 ms` p50 / `31.5 ms` p95** on RTX 3090 | **`100.0%` recall, `0` flickers** on VibeStreamBench
 
-[![CI](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml/badge.svg)](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/yungalgo/screen-redact?color=2ecc71)](https://github.com/yungalgo/screen-redact/releases/latest)
-[![Hugging Face](https://img.shields.io/badge/Hugging%20Face-screen--redact--32m-ffd21e.svg)](https://huggingface.co/yungalgo/screen-redact-32m)
+[![CI](https://github.com/yungalgo/stream-shield/actions/workflows/ci.yml/badge.svg)](https://github.com/yungalgo/stream-shield/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yungalgo/stream-shield?color=2ecc71)](https://github.com/yungalgo/stream-shield/releases/latest)
+[![Hugging Face](https://img.shields.io/badge/Hugging%20Face-stream--shield--32m-ffd21e.svg)](https://huggingface.co/yungalgo/stream-shield-32m)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--2.0%2B-38bdf8.svg)](LICENSE)
 [![Formal Proofs](https://img.shields.io/badge/Z3%20SMT%20proofs-17%20UNSAT-a78bfa.svg)](tests/test_formal_invariants.py)
 
@@ -18,38 +18,80 @@
 
 <sub>Real NVIDIA RTX 3090 TensorRT FP16 output on synthetic `2560x1440` screens. Secrets, keys, passwords, emails, phones, addresses, and IPs are masked live while code, git logs, and UI stay readable.</sub>
 
+<br/>
+
+[Why I built this](#why-i-built-this) · [Choose your path](#choose-your-path) · [Quickstart](#quickstart) · [Benchmarks](#benchmarks) · [Architecture](#architecture) · [Configuration](#configuration--limits) · [Train your own](#train-on-your-own-apps) · [Repo map](#repo-map)
+
 </div>
 
 ---
 
 ## Why I built this
 
-Vibecoding on stream has been blowing up since [xQc went viral on X](https://x.com/poteto/status/2131297203998036158), with more people streaming live using [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex).
+With coding agents like [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex) exploding in popularity, livestreaming is starting to shift from watching streamers just game to watching them build live. Watching [xQc vibecoding on stream](https://x.com/gabexeet/status/2131604208357106116) made that feel like a real new meta.
 
-I wanted to stream without leaking keys or personal info, so I went looking for a redactor. I saw someone post [Blink](https://huggingface.co/Igorblinkk/Blink-4.3M) and tried to use it, only to realize it is closed source. When I inspected its benchmark ([StreamBench](https://github.com/IgorBlink/StreamBench)), it was not relevant to my use case at all: it was full of Cyrillic text, street signs, and video games. I just wanted something fast, local, and open that covers me for coding, browsing, and Finder use, so I built `screen-redact` (and `VibeStreamBench` to test it against real baselines).
+<div align="center">
+  <a href="https://x.com/gabexeet/status/2131604208357106116">
+    <img src="docs/assets/xqc-vibecoding.gif" alt="xQc vibecoding live on stream with AI coding agents" width="680" />
+  </a>
+</div>
 
-Core features:
-- **Fail-closed `2560x1440 @ 60 FPS` OBS pipeline:** stock PaddleOCR v5 + distilled `screen-redact-32m` (TensorRT FP16) + native C++ OBS plugin with a `200 ms` blackout watchdog.
-- **Custom dataset builder & fine-tuning:** generate your own training data and run a fast fine-tune for your apps and themes.
-- **Customizable configuration:** `settings.json`, `blocklist.txt`, and `allowlist.txt` for buffer delay, FPS, thresholds, hover lock, retroactive typing, and mask colors.
-- **Open benchmark (`VibeStreamBench`):** reproducible `2560x1440` streaming suite to compare against other models and redactors.
-- **Built for one setup, easy to extend:** tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture); open-source contributions are welcome for other operating systems, capture paths, or resolutions.
+I wanted something I could put in front of my own live coding sessions as a line of defense in case I flashed an API key or personal info. I searched around, and nothing worked out of the box to the bar I wanted: no FPS drop, clean redaction quality, low latency, and fully local. So I created Stream Shield.
 
 ---
 
-## VibeStreamBench (`2560x1440` Head-to-Head)
+## Choose your path
+
+| If you want to... | Start here |
+|---|---|
+| **1. Stream live in OBS** *(Windows + NVIDIA GPU, pre-trained weights)* | Run [`setup.ps1`](#quickstart) (installs Python/TensorRT, verifies models, installs the OBS plugin) |
+| **2. Tune policy or train on your own apps** *(custom themes, blocklists, fine-tune)* | Edit [Configuration](#configuration--limits) or run the [dataset builder & fine-tuner](#train-on-your-own-apps) |
+| **3. Benchmark redactors or use the 32M model standalone** *(Apache-2.0 ONNX)* | Run [VibeStreamBench](bench/README.md) or grab [`yungalgo/stream-shield-32m`](https://huggingface.co/yungalgo/stream-shield-32m) |
+
+Built and tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture); PRs for other OSes, capture paths, or resolutions are welcome.
+
+---
+
+## Quickstart
+
+**Requirements:** Windows 10/11 + NVIDIA GPU (tested on RTX 3090), OBS Studio 30+, [`uv`](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`), and FFmpeg (`winget install Gyan.FFmpeg`).
+
+```powershell
+git clone https://github.com/yungalgo/stream-shield.git
+cd stream-shield
+
+# 1. One-command setup: Python 3.12 + CUDA/TensorRT 10, SHA-256 verified models,
+#    pre-built OBS plugin (stream-shield-obs.dll), and GPU self-check:
+.\scripts\windows\setup.ps1
+
+# 2. (Recommended, once in Admin PowerShell) Lock NVIDIA boost clocks via direct nvidia-smi tasks:
+.\scripts\windows\install-gpu-boost.ps1
+
+# 3. In OBS Studio: remove raw capture sources, add "Stream Shield", leave Channel ID blank.
+
+# 4. Start live 60 FPS filtered capture (replace with your DirectShow device name):
+.\scripts\windows\run-stream-shield.ps1 -Capture -Device "AVerMedia HD Capture GC573 1"
+```
+
+Useful flags: `-DebugOverlay` draws live OCR/mask boxes and latency; `-Slate` tests OBS connectivity without a capture card. To build `stream-shield-obs.dll` from source instead of using the release binary, run `.\obs\build-obs-dll.ps1` (requires Visual Studio C++ Build Tools + CMake).
+
+---
+
+## Benchmarks
+
+### VibeStreamBench (`2560x1440` Head-to-Head)
 
 ![VibeStreamBench head-to-head recall and p95 latency vs NVIDIA GLiNER-PII, GLiNER2, and Microsoft Presidio](docs/assets/vibestreambench-results.png)
 
 <details>
-<summary>Exact VibeStreamBench numbers & reproduction command (<code>8</code> clips, <code>220</code> frames, <code>726</code> secrets, <code>manifest=882819028634</code>)</summary>
+<summary>Exact numbers & reproduction command (<code>8</code> clips, <code>220</code> frames, <code>726</code> secrets, <code>manifest=882819028634</code>)</summary>
 
-All systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup, spatial pane splitter, and pane text cache on the same RTX 3090 `2560x1440` frames ([full benchmark guide](bench/README.md)):
+All systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup, spatial pane splitter, and pane text cache on RTX 3090 ([benchmark guide](bench/README.md)):
 
 | System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss | Secret Flickers | E2E `p50` | E2E `p95` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`screen-redact` (Full)** *(32M TRT FP16 + floor + ledger)* | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
-| **`screen-redact-32m` only** *(no floor, no ledger)* | **`95.73%`** *(695/726)* | **`4.27%`** | **`0.355%`** | **`0`** | **`11.60 ms`** | **`30.56 ms`** | **`100.0%`** |
+| **`stream-shield` (Full)** *(32M TRT FP16 + floor + ledger)* | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
+| **`stream-shield-32m` only** *(no floor, no ledger)* | **`95.73%`** *(695/726)* | **`4.27%`** | **`0.355%`** | **`0`** | **`11.60 ms`** | **`30.56 ms`** | **`100.0%`** |
 | **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `88.98%` *(646/726)* | `11.02%` | `0.818%` | `0` | `64.98 ms` | `124.69 ms` | `47.7%` |
 | **GLiNER2** (`fastino/gliner2-base-v1`, CUDA FP16) | `75.07%` *(545/726)* | `24.93%` | `5.136%` | `1` | `38.62 ms` | `72.56 ms` | `69.5%` |
 | **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `8` | `40.68 ms` | `84.35 ms` | `69.1%` |
@@ -57,52 +99,25 @@ All systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, s
 | **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0` | `31.71 ms` | `64.99 ms` | `85.9%` |
 
 ```bash
-uv run vibestream-bench --adapters screen-redact screen-redact-32m-only regex-floor --device cuda
+uv run vibestream-bench --adapters stream-shield stream-shield-32m-only regex-floor --device cuda
 ```
 
 </details>
 
----
-
-## Real-Time `2560x1440 @ 60 FPS` Latency
+### Real-Time `2560x1440 @ 60 FPS` Latency
 
 ![End-to-end 2560x1440 @ 60 FPS latency across 5 workloads and 10s live Gate test on RTX 3090](docs/assets/rtx3090-latency.png)
 
-Distillation ablations (`68M -> 32M -> 17M`), held-out real-desktop OCR numbers (`0/305` classifier misses, `0.00%` clean-screen FP), CPU hot-path speedups, **17 Z3 SMT proofs**, **29 Hypothesis property tests**, and zero-shot `StreamBench 1.1` notes are in **[`docs/benchmarks.md`](docs/benchmarks.md)**.
+Distillation ablations (`68M -> 32M -> 17M`), held-out real-desktop OCR metrics (`0/305` misses, `0.00%` clean-screen FP), CPU hot-path speedups, **17 Z3 SMT proofs**, and **29 Hypothesis property tests** live in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ---
 
-## Quickstart (Windows Capture PC + OBS Studio)
+## Architecture
 
-**Requirements:** Windows 10/11 with an NVIDIA GPU (tested on RTX 3090), OBS Studio 30+, [`uv`](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`), and FFmpeg (`winget install Gyan.FFmpeg`).
-
-```powershell
-git clone https://github.com/yungalgo/screen-redact.git
-cd screen-redact
-
-# 1. One-command setup: Python 3.12 + CUDA/TensorRT 10, SHA-256 verified models,
-#    pre-built OBS plugin (screen-redact-obs.dll), and GPU self-check:
-.\scripts\windows\setup.ps1
-
-# 2. (Recommended, once in Admin PowerShell) Lock NVIDIA boost clocks via direct nvidia-smi tasks:
-.\scripts\windows\install-gpu-boost.ps1
-
-# 3. In OBS Studio: remove raw capture sources, add "Screen Redact", and leave Channel ID blank.
-
-# 4. Start live 60 FPS filtered capture (replace with your DirectShow capture device name):
-.\scripts\windows\run-screen-redact.ps1 -Capture -Device "AVerMedia HD Capture GC573 1"
-```
-
-Prefer building `screen-redact-obs.dll` from source? Run `.\obs\build-obs-dll.ps1` with Visual Studio C++ Build Tools + CMake. Pass `-DebugOverlay` for live boxes and timing, or `-Slate` to test OBS connectivity.
-
----
-
-## Architecture: Stock vs. Trained
-
-![Pipeline architecture: stock PaddleOCR v5 stages vs our trained screen-redact-32m classifier and fail-closed OBS plugin](docs/assets/architecture.png)
+![Pipeline architecture: stock PaddleOCR v5 stages vs our trained stream-shield-32m classifier and fail-closed OBS plugin](docs/assets/architecture.png)
 
 <details>
-<summary>Real RTX 3090 <code>--debug-overlay</code> HUD (<code>12.4 ms</code> frame: green OCR boxes, red masked spans with confidence tags)</summary>
+<summary>Real RTX 3090 <code>--debug-overlay</code> HUD (<code>12.4 ms</code> frame: green OCR boxes, red masked spans)</summary>
 
 <br/>
 
@@ -112,21 +127,24 @@ Prefer building `screen-redact-obs.dll` from source? Run `.\obs\build-obs-dll.ps
 
 ---
 
-## Policy, Configuration & Known Limits
+## Configuration & Limits
 
-- **What gets redacted:** (1) secrets and credentials (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, card numbers) and (2) personal contact and location (emails, phone numbers, street addresses, non-loopback IPs). Code, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pods, commit SHAs, timestamps, and public URLs stay visible.
-- **Configuration:** Edit [`screen_redact/settings.json`](screen_redact/settings.json) (`delay_ms`, `fps`, `hold_last_safe_ms`, `retroactive_typing`, `hover_lock`, `threshold`, `redact_home_paths`, mask RGB colors) plus optional gitignored **`blocklist.txt`** *(always redact, always wins)* and **`allowlist.txt`** *(exact-match never redact)*. Startup fails closed if an explicitly configured file or `screen-redact-32m` is missing.
-- **Known limits:** Runs on Windows 10/11 + NVIDIA GPU at `2560x1440 @ 60 FPS` (captures any OS over HDMI with no software on the streamed machine). Tuned for English desktop UIs (`>= 25` RGB contrast, `7-84 px` line height). Plain-English 12/24-word BIP-39 wallet seed phrases look like normal prose and are not caught by default, so add any critical strings to `blocklist.txt`. At `N=305`, `0/305` real held-out misses supports a ~`1%` 95% upper bound; pair with `blocklist.txt` for anything you cannot risk showing.
+| Area | Details |
+|---|---|
+| **Redacted by default** | **Secrets & credentials** (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, cards) and **personal contact & location** (emails, phones, street addresses, non-loopback IPs). |
+| **Kept visible** | Source code, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pods, commit SHAs, timestamps, and public URLs. |
+| **Config files** | [`stream_shield/settings.json`](stream_shield/settings.json) (`delay_ms`, `fps`, `hold_last_safe_ms`, `retroactive_typing`, `hover_lock`, `threshold`, `redact_home_paths`, mask RGB) + optional gitignored `blocklist.txt` *(always wins)* and `allowlist.txt` *(exact match)*. Missing configured files or weights fail closed at startup. |
+| **Known limits** | Windows 10/11 + NVIDIA GPU at `2560x1440 @ 60 FPS` (captures any OS over HDMI with no software on the streamed machine). Tuned for English desktop UIs (`>= 25` RGB contrast, `7-84 px` line height). Plain-English BIP-39 wallet seed phrases look like normal prose, so add critical strings to `blocklist.txt`. At `N=305`, `0/305` held-out misses supports a ~`1%` 95% upper bound. |
 
 ---
 
-## Post-Train on Your Own Apps & Tests
+## Train on Your Own Apps
 
 ```bash
-# Reproduce the 68M teacher -> screen-redact-32m distillation pipeline on a Linux GPU VM:
+# Reproduce the 68M teacher -> stream-shield-32m distillation pipeline on a Linux GPU VM:
 ./train/cloud_setup.sh
 
-# Or mix in your own OCR-aligned captures (captured with fake dummy secrets):
+# Or capture and mix in your own OCR-aligned screens (with dummy secrets only):
 uv run --extra datagen python -m capture_real.run_capture --out data/real_captures
 uv run --extra datagen python -m datagen.align_captures --captures data/real_captures --models models --out data/aligned
 uv run --extra datagen python -m datagen.augment --in-jsonl data/aligned/train.jsonl --out-jsonl data/aligned/train_aug.jsonl --copies 12
@@ -134,8 +152,22 @@ EXTRA_TRAIN=data/aligned/train_aug.jsonl ./train/cloud_setup.sh
 
 # Run lint, unit tests, 17 Z3 SMT proofs, and 29 Hypothesis property tests locally:
 uv sync --python 3.12 --extra runtime-cpu --extra datagen --extra dev
-uv run ruff check screen_redact datagen capture_real train scripts bench tests && uv run pytest -q
+uv run ruff check stream_shield datagen capture_real train scripts bench tests && uv run pytest -q
 ```
 
-**More docs:** [`bench/README.md`](bench/README.md) (VibeStreamBench) | [`docs/benchmarks.md`](docs/benchmarks.md) (full tables & Z3 proofs) | [`MODEL_CARD.md`](MODEL_CARD.md) (`screen-redact-32m` model card) | [`Hugging Face`](https://huggingface.co/yungalgo/screen-redact-32m).  
-**Licensing:** Python runtime, VibeStreamBench, training code, and `screen-redact-32m` weights are **`Apache-2.0`** ([`LICENSE`](LICENSE)). The native OBS plugin (`obs/`) is **`GPL-2.0-or-later`** ([`obs/LICENSE`](obs/LICENSE)) to match `libobs`. Upstream PaddleOCR v5 and `jhu-clsp/ettin-encoder-*` weights are **`Apache-2.0`**.
+---
+
+## Repo Map
+
+| Path | What lives here |
+|---|---|
+| [`stream_shield/`](stream_shield/) | Live OCR, `stream-shield-32m` inference, regex floor, temporal ledger, hover lock, fail-closed Gate, and `settings.json` |
+| [`obs/`](obs/) | Native C++ Windows OBS plugin (`stream-shield-obs.dll`, `GPL-2.0-or-later`) and build script |
+| [`scripts/windows/`](scripts/windows/) | One-command setup (`setup.ps1`), live runner (`run-stream-shield.ps1`), and zero-UAC GPU boost installer |
+| [`bench/`](bench/) | [VibeStreamBench](bench/README.md) deterministic `2560x1440` streaming benchmark and redactor adapters |
+| [`datagen/`](datagen/) & [`capture_real/`](capture_real/) | Synthetic UI corpus generator, real-desktop capture runner, OCR aligner, and augmenter |
+| [`train/`](train/) | 2D BBox transformer training, 68M->32M knowledge distillation, and FP16 ONNX export (`cloud_setup.sh`) |
+| [`tests/`](tests/) | Unit tests, [17 Z3 formal proofs](tests/test_formal_invariants.py), and [29 Hypothesis property tests](tests/test_bug_properties.py) |
+
+**More docs:** [`docs/benchmarks.md`](docs/benchmarks.md) · [`bench/README.md`](bench/README.md) · [`MODEL_CARD.md`](MODEL_CARD.md) · [`Hugging Face`](https://huggingface.co/yungalgo/stream-shield-32m)  
+**Licensing:** Python runtime, VibeStreamBench, training code, and `stream-shield-32m` weights are **`Apache-2.0`** ([`LICENSE`](LICENSE)). The native OBS plugin (`obs/`) is **`GPL-2.0-or-later`** ([`obs/LICENSE`](obs/LICENSE)) to match `libobs`. Upstream PaddleOCR v5 and `jhu-clsp/ettin-encoder-*` weights are **`Apache-2.0`**.

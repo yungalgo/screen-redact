@@ -1,7 +1,7 @@
 """Deterministic 2560x1440 vibecoding livestream clip generator for VibeStreamBench.
 
 All domains, people, addresses, keys, passwords, and code snippets are 100% synthetic
-and strictly disjoint from screen-redact's training identity bank (datagen/identities.py).
+and strictly disjoint from stream-shield's training identity bank (datagen/identities.py).
 """
 
 from __future__ import annotations
