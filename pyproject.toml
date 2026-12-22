@@ -86,5 +86,11 @@ name = "nvidia"
 url = "https://pypi.nvidia.com"
 explicit = true
 
+[tool.uv]
+required-environments = [
+    "sys_platform == 'win32' and platform_machine == 'AMD64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
 [tool.uv.sources]
 tensorrt-cu12-libs = { index = "nvidia" }
