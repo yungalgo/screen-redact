@@ -15,27 +15,41 @@ dependencies = [
 
 [project.optional-dependencies]
 runtime = [
-    "onnxruntime-gpu>=1.20.2",
-    "opencv-python-headless>=4.11",
+    "onnxruntime-gpu>=1.20.2,<1.24",
+    "nvidia-cublas-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cuda-nvrtc-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cuda-runtime-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cudnn-cu12>=9.1,<10; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cufft-cu12>=11.2,<12; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-curand-cu12>=10.3,<11; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-nvjitlink-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "opencv-python-headless>=4.11,<5",
     "protobuf>=5.29",
     "tokenizers>=0.20,<1.0",
 ]
 runtime-trt = [
-    "onnxruntime-gpu>=1.20.2",
-    "opencv-python-headless>=4.11",
+    "onnxruntime-gpu>=1.20.2,<1.24",
+    "nvidia-cublas-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cuda-nvrtc-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cuda-runtime-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cudnn-cu12>=9.1,<10; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-cufft-cu12>=11.2,<12; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-curand-cu12>=10.3,<11; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "nvidia-nvjitlink-cu12>=12.4,<13; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+    "opencv-python-headless>=4.11,<5",
     "protobuf>=5.29",
     "tokenizers>=0.20,<1.0",
     "tensorrt-cu12-libs>=10.0,<11; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
 ]
 runtime-cpu = [
     "onnxruntime>=1.20.2",
-    "opencv-python-headless>=4.11",
+    "opencv-python-headless>=4.11,<5",
     "protobuf>=5.29",
     "tokenizers>=0.20,<1.0",
 ]
 datagen = [
     "pillow>=10.4",
-    "opencv-python-headless>=4.11",
+    "opencv-python-headless>=4.11,<5",
 ]
 train = [
     "torch>=2.5",
