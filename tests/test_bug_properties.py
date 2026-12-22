@@ -616,6 +616,8 @@ def test_prop_22_windows_scripts_security_and_obs_protocol_parity():
 
     assert (root / "obs/build-obs-dll.ps1").is_file()
     assert (root / "obs/LICENSE").is_file()
+    setup_ps1 = (root / "scripts/windows/setup.ps1").read_text(encoding="utf-8")
+    assert "Get-FileHash" in setup_ps1 and "screen-redact-obs-win64.zip" in setup_ps1
     hdr = (root / "obs/channel.hpp").read_text(encoding="utf-8")
     assert MAGIC.decode("ascii") in hdr
     assert "screen-redact-" in hdr

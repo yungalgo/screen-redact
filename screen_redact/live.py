@@ -237,7 +237,13 @@ def main():
     if args.check:
         with GpuClockLock():
             scanner.warm()
-        print(f"Model and synthetic redaction check passed ({'Ettin2D + floor' if scanner.classifier else 'floor-only'}). Capture is off.")
+        det_ep = "TensorRT" if scanner.detector._trt_sess is not None else scanner.detector.any_session.get_providers()[0]
+        rec_ep = "TensorRT" if scanner.recognizer._is_trt else scanner.recognizer.session.get_providers()[0]
+        cls_ep = scanner.classifier.session.get_providers()[0] if scanner.classifier else "disabled"
+        print(f"Providers: det={det_ep}, rec={rec_ep}, screen-redact-32m={cls_ep}")
+        if scanner.detector.device == "cuda" and "TensorrtExecutionProvider" not in cls_ep and det_ep != "TensorRT":
+            print("Note: TensorRT runtime not detected (running CUDA EP). Install `--extra runtime-trt` for 2-3x lower latency.", file=sys.stderr)
+        print(f"Model and synthetic redaction check passed ({'screen-redact-32m + floor' if scanner.classifier else 'floor-only'}). Capture is off.")
         return
     if args.slate:
         from .slate import play

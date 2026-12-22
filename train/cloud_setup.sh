@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# End-to-end Linux GPU VM training script (GCP L4 g2-standard-4 / AWS A10G g5.xlarge).
-# Generates synthetic semantic corpus, trains Ettin-2D BBox classifier,
-# calibrates threshold for near-zero leaks, and exports the FP16 ONNX runtime bundle.
+# End-to-end Linux GPU VM training & knowledge-distillation script (NVIDIA L4 / A10G / 3090+).
+# Reproduces our screen-redact-32m model:
+#   1. Generates synthetic developer/UI + NVIDIA Nemotron-PII corpus (strict 2-category policy)
+#   2. Trains Ettin-68M 2D teacher (optional if DISTILL=0)
+#   3. Distills screen-redact-32m student (Ettin-32M + 2D BBox embeddings) from the 68M teacher
+#   4. Exports GeGLU-safe mixed-FP16 ONNX with padded CUDA parity checks + SHA256SUMS
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,15 +12,13 @@ cd "$REPO_ROOT"
 
 MODELS_DIR="${MODELS_DIR:-$REPO_ROOT/models}"
 DATA_DIR="${DATA_DIR:-$REPO_ROOT/data/synthetic}"
-CKPT_DIR="${CKPT_DIR:-$REPO_ROOT/checkpoints/ettin2d}"
+EXTRA_TRAIN="${EXTRA_TRAIN:-}"       # Optional path to your own aligned real-capture train_aug.jsonl
+TEACHER_CKPT="${TEACHER_CKPT:-$REPO_ROOT/checkpoints/teacher_68m}"
+STUDENT_CKPT="${STUDENT_CKPT:-$REPO_ROOT/checkpoints/screen_redact_32m}"
 EXPORT_DIR="${EXPORT_DIR:-$MODELS_DIR/ettin_2d}"
+DISTILL="${DISTILL:-1}"              # 1 = 68M teacher -> 32M KD student (default), 0 = train 32M directly
 
-DET_URL="https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx"
-DET_SHA="4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
-REC_URL="https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx"
-REC_SHA="c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8"
-
-echo "==> 1. Ensuring uv + Python 3.12 + dependencies"
+echo "==> 1. Ensuring uv + Python 3.12 + training dependencies"
 if ! command -v uv >/dev/null 2>&1; then
   curl -LsSf https://astral.sh/uv/install.sh | sh
   export PATH="$HOME/.local/bin:$PATH"
@@ -25,7 +26,6 @@ fi
 
 uv sync --python 3.12 --extra runtime --extra datagen --extra train
 
-# Expose PyTorch/NVIDIA pip CUDA & cuDNN shared libraries for onnxruntime-gpu on bare VMs.
 NV_LIBS="$(uv run --python 3.12 python -c '
 import glob, os, site
 paths = []
@@ -37,42 +37,52 @@ if [ -n "$NV_LIBS" ]; then
   export LD_LIBRARY_PATH="${NV_LIBS}:${LD_LIBRARY_PATH:-}"
 fi
 
-echo "==> 2. Downloading & SHA-256 verifying PP-OCRv5 ONNX models"
-mkdir -p "$MODELS_DIR"
-if [ ! -f "$MODELS_DIR/ch_PP-OCRv5_det_mobile.onnx" ]; then
-  curl -L --fail -o "$MODELS_DIR/ch_PP-OCRv5_det_mobile.onnx" "$DET_URL"
-fi
-if [ ! -f "$MODELS_DIR/en_PP-OCRv5_rec_mobile.onnx" ]; then
-  curl -L --fail -o "$MODELS_DIR/en_PP-OCRv5_rec_mobile.onnx" "$REC_URL"
-fi
-echo "$DET_SHA  $MODELS_DIR/ch_PP-OCRv5_det_mobile.onnx" | sha256sum -c -
-echo "$REC_SHA  $MODELS_DIR/en_PP-OCRv5_rec_mobile.onnx" | sha256sum -c -
+echo "==> 2. Downloading & SHA-256 verifying stock PaddleOCR v5 ONNX models"
+uv run --python 3.12 python scripts/download_models.py --out "$MODELS_DIR" --ocr-only
 
-echo "==> 3. Generating Synthetic Semantic Corpus"
+echo "==> 3. Generating synthetic developer/UI + Nemotron-PII corpus"
 uv run --python 3.12 python -m datagen.synthetic_corpus \
   --out "$DATA_DIR" \
-  --nemotron-train 10000 \
-  --nemotron-val 1000 \
-  --nemotron-test 1000 \
-  --dev-train 8000 \
+  --nemotron-train 20000 \
+  --nemotron-val 1500 \
+  --nemotron-test 1500 \
+  --dev-train 12000 \
   --dev-val 1000 \
   --dev-test 1000
 
-echo "==> 4. Training Ettin-32M + 2D BBox PII classifier"
-uv run --python 3.12 python -m train.train \
-  --data "$DATA_DIR" \
-  --out "$CKPT_DIR" \
-  --epochs 4 \
-  --batch-size 8 \
-  --grad-accum 2 \
-  --lr 5e-5 \
-  --pos-weight 8.0 \
-  --device cuda
+EXTRA_ARGS=()
+if [ -n "$EXTRA_TRAIN" ]; then
+  EXTRA_ARGS=(--extra-train "$EXTRA_TRAIN")
+fi
+
+if [ "$DISTILL" = "1" ]; then
+  echo "==> 4a. Training 68M teacher (jhu-clsp/ettin-encoder-68m + 2D BBox)"
+  uv run --python 3.12 python -m train.train \
+    --data "$DATA_DIR" "${EXTRA_ARGS[@]}" \
+    --out "$TEACHER_CKPT" \
+    --backbone jhu-clsp/ettin-encoder-68m \
+    --epochs 4 --batch-size 8 --grad-accum 2 --lr 4e-5 --pos-weight 8.0 --device cuda
+
+  echo "==> 4b. Distilling screen-redact-32m student from 68M teacher"
+  uv run --python 3.12 python -m train.train \
+    --data "$DATA_DIR" "${EXTRA_ARGS[@]}" \
+    --out "$STUDENT_CKPT" \
+    --backbone jhu-clsp/ettin-encoder-32m \
+    --teacher "$TEACHER_CKPT" --distill-alpha 0.5 \
+    --epochs 4 --batch-size 8 --grad-accum 2 --lr 5e-5 --pos-weight 8.0 --device cuda
+else
+  echo "==> 4. Training screen-redact-32m directly (DISTILL=0)"
+  uv run --python 3.12 python -m train.train \
+    --data "$DATA_DIR" "${EXTRA_ARGS[@]}" \
+    --out "$STUDENT_CKPT" \
+    --backbone jhu-clsp/ettin-encoder-32m \
+    --epochs 4 --batch-size 8 --grad-accum 2 --lr 5e-5 --pos-weight 8.0 --device cuda
+fi
 
 echo "==> 5. Exporting verified GeGLU-safe mixed-FP16 ONNX bundle to $EXPORT_DIR"
 uv run --python 3.12 python -m train.export_onnx \
-  --ckpt "$CKPT_DIR" \
+  --ckpt "$STUDENT_CKPT" \
   --out "$EXPORT_DIR" \
   --fp16-only
 
-echo "==> Done! Copy $EXPORT_DIR (ettin_2d.onnx, tokenizer.json, meta.json, SHA256SUMS) to your streaming PC."
+echo "==> Done! Verified screen-redact-32m bundle ready in $EXPORT_DIR."
