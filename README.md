@@ -23,13 +23,14 @@
 
 ## Why I built this
 
-Vibe coding on stream has been taking off (especially after the xQc stream), and more people are building live with AI agents like Claude Code and Codex. The catch is that coding live makes your screen a minefield: one `cat .env`, one terminal scroll, one billing tab, or one clipboard popup and an API key, password, email, or home address is sitting in chat forever.
+Vibe coding on stream has been taking off (especially after the xQc stream), with more people building live using agents like [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex). There has not really been a good open system to protect against PII and secret key leaks while streaming live, so I built `screen-redact`.
 
-There has not really been a good, open system built to protect against PII and secret leaks at livestream speed. Existing options either miss too much (regexes and standard PII libraries miss bare passwords, DB URIs, and custom tokens), run too slowly for `1440p @ 60 FPS` (large NER models blow past a 49 ms frame budget), or keep their weights closed.
-
-So I built `screen-redact`: an on-device redaction pipeline that sits between an HDMI capture card and OBS. It reads text with stock PaddleOCR v5, spots secrets and personal info with a small 32M-parameter 2D layout model we trained (`screen-redact-32m`), and only sends frames to OBS after they clear the gate. If anything stalls or crashes, OBS immediately drops to black via a native C++ `200 ms` watchdog.
-
-Everything is open and local: the runtime, the OBS plugin, the `screen-redact-32m` weights, our benchmark (`VibeStreamBench`), and the dataset/training scripts if you want to fine-tune it on your own apps.
+Core features:
+- **On-device fail-closed OBS pipeline:** stock PaddleOCR v5 + our distilled `screen-redact-32m` model + native C++ OBS plugin (`200 ms` watchdog that drops to black if anything stalls).
+- **Custom dataset builder & fine-tuning:** scripts to generate your own training data and run a quick fine-tune/distillation pass for your own apps and themes.
+- **Customizable configuration:** `settings.json` plus `blocklist.txt` and `allowlist.txt` for buffer delay, FPS, thresholds, hover lock, retroactive typing, and mask colors.
+- **Open benchmark (`VibeStreamBench`):** reproducible `2560x1440` streaming benchmark with adapters to compare against other tools.
+- **Built for one setup, easy to extend:** tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture), and open-source contributions are welcome to support other operating systems, capture paths, or resolutions.
 
 ---
 
