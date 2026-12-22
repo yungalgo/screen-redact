@@ -594,3 +594,156 @@ def test_prop_21_span_to_box_and_spans_to_masks_in_bounds(w, h, x, y):
     assert len(m.boxes) == 1
     mx, my, mw, mh = m.boxes[0]
     assert 0 <= mx < mx + mw <= w and 0 <= my < my + mh <= h
+
+
+# ---------------------------------------------------------------------------
+# 22. Security audit #1, #2, #3: Direct nvidia-smi SYSTEM task, PS 5.1 CSPRNG, OBS script & protocol parity
+# ---------------------------------------------------------------------------
+def test_prop_22_windows_scripts_security_and_obs_protocol_parity():
+    from pathlib import Path
+
+    from screen_redact.publish import MAGIC
+
+    root = Path(__file__).resolve().parents[1]
+    inst = (root / "scripts/windows/install-gpu-boost.ps1").read_text(encoding="utf-8")
+    assert "nvidia-smi.exe" in inst
+    assert "powershell.exe" not in inst.lower()
+    assert "Set-Content -Path $onScript" not in inst
+
+    runner = (root / "scripts/windows/run-screen-redact.ps1").read_text(encoding="utf-8")
+    assert "RandomNumberGenerator]::Fill" not in runner
+    assert "RandomNumberGenerator]::Create()" in runner
+
+    assert (root / "obs/build-obs-dll.ps1").is_file()
+    assert (root / "obs/LICENSE").is_file()
+    hdr = (root / "obs/channel.hpp").read_text(encoding="utf-8")
+    assert MAGIC.decode("ascii") in hdr
+    assert "screen-redact-" in hdr
+
+
+# ---------------------------------------------------------------------------
+# 23. Security audit #4: FP filter never drops passwords with @, AM/PM, or "to delete" context
+# ---------------------------------------------------------------------------
+@_FAST
+@given(
+    word=st.sampled_from(["Blue", "Summer", "Silk", "Orbit", "Quartz"]),
+    hh=st.integers(1, 12),
+    mm=st.integers(10, 59),
+    ampm=st.sampled_from(["am", "pm", "AM", "PM"]),
+)
+def test_prop_23_ui_filter_preserves_at_time_and_delete_context_secrets(word, hh, mm, ampm):
+    pwd_time = f"{word}{hh}{mm}{ampm}"
+    assert not _is_non_pii_ui_artifact(pwd_time, f"ADMIN_PASSWORD={pwd_time}")
+    assert not _is_non_pii_ui_artifact(pwd_time, pwd_time)
+    assert not _is_non_pii_ui_artifact("Silk741lTAx@2", "Silk741lTAx@2")
+    assert not _is_non_pii_ui_artifact("tok_abc12345", "Use token tok_abc12345 to delete records")
+    # Real UI artifacts remain filtered
+    assert _is_non_pii_ui_artifact("3:57 PM", "Worked for 2m • 3:57 PM")
+    assert _is_non_pii_ui_artifact("Press to delete", "Press ⌥⌫ to delete.")
+    assert _is_non_pii_ui_artifact("dev@host ~/repo$", "dev@host ~/repo$")
+
+
+# ---------------------------------------------------------------------------
+# 24. Security audit #5: Floor catches DB_PASSWORD=, JSON "password":, and $-prefixed passwords
+# ---------------------------------------------------------------------------
+@_FAST
+@given(
+    prefix=st.sampled_from(["DB_", "ADMIN_", "POSTGRES_", ""]),
+    val=st.text(alphabet="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$_", min_size=6, max_size=14),
+)
+def test_prop_24_floor_catches_prefixed_json_and_dollar_passwords(prefix, val):
+    # Avoid accidental $ALL_CAPS_ENV placeholder
+    secret = f"${val}9x"
+    for line in (
+        f"{prefix}PASSWORD={secret}",
+        f'"{prefix.lower()}password": "{secret}"',
+        "ADMIN_PASSWORD=Summer1130am",
+    ):
+        hits = scan_line_floor(0, line)
+        assert any(h.source == "floor:password" for h in hits), f"Missed: {line}"
+    # Pure $ENV_VAR references stay clean
+    assert not scan_line_floor(0, "DB_PASSWORD=$PROD_DB_PASS")
+    assert not scan_line_floor(0, "DB_PASSWORD=${PROD_DB_PASS}")
+
+
+# ---------------------------------------------------------------------------
+# 25. Security audit #6 + growth: Ledger rebuild swaps cache dict (race-safe) & bounds size
+# ---------------------------------------------------------------------------
+def test_prop_25_ledger_rebuild_race_safe_and_bounded():
+    led = SessionLedger(thr_lock=0.75, max_confirmed=16)
+    ln_init = OcrLine(Region(20, 40, 300, 16), "KEY=sk-live-initial000001", 0.99)
+    led.record(FrameAnalysis(1, 1280, 720, (ln_init,), (TextSpan(0, 4, len(ln_init.text), "floor:secret_prefix", 1.0),), 1, {}))
+
+    # Populate cache before adding secret2, grabbing the old dict reference (simulating concurrent reader)
+    ln_probe = OcrLine(Region(20, 80, 300, 16), "echo sk-live-second999999", 0.99)
+    assert not led.resolve(FrameAnalysis(2, 1280, 720, (ln_probe,), (), 1, {}))
+    stale_cache_ref = led._ac_line_cache
+
+    # Add secret2 -> triggers rebuild (allocating fresh dict)
+    ln_sec2 = OcrLine(Region(20, 120, 300, 16), "KEY=sk-live-second999999", 0.99)
+    led.record(FrameAnalysis(3, 1280, 720, (ln_sec2,), (TextSpan(0, 4, len(ln_sec2.text), "floor:secret_prefix", 1.0),), 1, {}))
+    res = led.resolve(FrameAnalysis(4, 1280, 720, (ln_probe,), (), 1, {}))
+    assert any(s.source == "ledger" for s in res)
+
+    # Stale thread writes old "no match" back into its old dict ref -> MUST NOT poison new cache!
+    stale_cache_ref[ln_probe.text] = ()
+    assert stale_cache_ref is not led._ac_line_cache
+    res_after = led.resolve(FrameAnalysis(5, 1280, 720, (ln_probe,), (), 1, {}))
+    assert any(s.source == "ledger" for s in res_after)
+
+    # Prefix pruning + max_confirmed cap
+    for i in range(30):
+        ln_i = OcrLine(Region(20, 40, 300, 16), f"KEY=sk-live-captest{i:06d}xyz", 0.99)
+        led.record(FrameAnalysis(10 + i, 1280, 720, (ln_i,), (TextSpan(0, 4, len(ln_i.text), "floor:secret_prefix", 1.0),), 1, {}))
+    assert led.confirmed_count <= 16
+
+
+# ---------------------------------------------------------------------------
+# 26. Security audit #7: pos_cache never drops newly typed trailing character (+6..16 px width)
+# ---------------------------------------------------------------------------
+@_FAST
+@given(extra_w=st.integers(6, 16))
+def test_prop_26_rec_pos_cache_invalidates_on_typed_char_growth(extra_w):
+    rec = object.__new__(Recognizer)
+    rec.noise_tol = 8
+    rec.reset()
+    img = np.full((64, 320, 3), 24, np.uint8)
+    cv2.putText(img, "4242 4242 4242 4242", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (235, 235, 235), 1)
+    r_old = Region(20, 22, 160, 22)
+    old_crop = img[r_old.y : r_old.bottom, r_old.x : r_old.right].copy()
+    rd = _CachedReading("4242 4242 4242 424", 0.99, ())
+    rec._put_pos_cache(r_old.xywh(), old_crop, rd)
+
+    # Box grows by extra_w px to include newly typed final digit -> MUST MISS cache!
+    r_new = Region(20, 22, 160 + extra_w, 22)
+    new_crop = img[r_new.y : r_new.bottom, r_new.x : r_new.right]
+    assert rec._lookup_pos_cache(img, r_new, new_crop, 320, 64) is None
+
+    # Static 2px box jitter STILL hits cache cleanly
+    r_jit = Region(21, 22, 161, 22)
+    jit_crop = img[r_jit.y : r_jit.bottom, r_jit.x : r_jit.right]
+    hit = rec._lookup_pos_cache(img, r_jit, jit_crop, 320, 64)
+    assert hit is not None and hit[1] == rd
+
+
+# ---------------------------------------------------------------------------
+# 27. Security audit #8: Missing explicit settings/lists and bad classifier SHA-256 fail closed
+# ---------------------------------------------------------------------------
+def test_prop_27_fail_closed_config_lists_and_classifier_hash(tmp_path):
+    from screen_redact.classifier import Ettin2DClassifier
+    from screen_redact.config import load_settings
+    from screen_redact.floor import load_blocklist
+
+    with pytest.raises(FileNotFoundError):
+        load_settings(tmp_path / "missing_settings.json")
+    with pytest.raises(FileNotFoundError):
+        load_blocklist(tmp_path / "missing_blocklist.txt", required=True)
+
+    bad_dir = tmp_path / "bad_cls"
+    bad_dir.mkdir()
+    (bad_dir / "ettin_2d.onnx").write_bytes(b"corrupted-onnx-bytes")
+    (bad_dir / "tokenizer.json").write_text("{}", encoding="utf-8")
+    (bad_dir / "SHA256SUMS").write_text("0" * 64 + "  ettin_2d.onnx\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
+        Ettin2DClassifier(bad_dir, device="cpu")
+

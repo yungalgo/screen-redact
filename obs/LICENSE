@@ -1,0 +1,23 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+The native OBS Studio plugin in this directory (`obs/channel.hpp`, `obs/source.cpp`,
+`obs/CMakeLists.txt`, `obs/build-obs-dll.ps1`) is licensed under the GNU General
+Public License, version 2 or (at your option) any later version (`GPL-2.0-or-later`),
+to match `libobs` / OBS Studio.
+
+Copyright (C) 2026 screen-redact contributors
+
+This program is free software; you can redistribute it and/or modify it under the
+terms of the GNU General Public License as published by the Free Software Foundation;
+either version 2 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with this
+program; if not, see <https://www.gnu.org/licenses/old-licenses/gpl-2.0.en.html>.
+
+Note: The Python runtime, dataset builder, training pipeline, and ONNX weights
+outside `obs/` are separately licensed under Apache-2.0 (see the root `LICENSE`).

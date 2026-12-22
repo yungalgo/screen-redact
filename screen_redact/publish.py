@@ -1,16 +1,14 @@
-"""Four-slot local shared-memory frame bus for the dedicated OBS input (zero double-copy)."""
+"""Four-slot Windows shared-memory frame bus for the native OBS Screen Redact source."""
 
 from __future__ import annotations
 
 import ctypes
 import mmap
-import os
 import re
 import struct
 import sys
 import time
 from contextlib import contextmanager
-from pathlib import Path
 
 import cv2
 import numpy as np
@@ -19,7 +17,7 @@ from .gate import Output
 
 WIDTH, HEIGHT = 2560, 1440
 HEADER = struct.Struct("<8sIIQQ")
-MAGIC = b"PBSAFE02"
+MAGIC = b"SRSAFE01"
 SLOTS = 4
 ENTRY = struct.Struct("<QQ")
 PIXELS = HEADER.size + SLOTS * ENTRY.size
@@ -77,62 +75,19 @@ class _Win:
         self.k.CloseHandle(self.owner)
 
 
-class _Linux:
-    def __init__(self, name: str):
-        self.path = Path("/dev/shm") / name
-        self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
-        try:
-            os.ftruncate(self.fd, SIZE)
-            self.data = mmap.mmap(self.fd, SIZE)
-        except BaseException:
-            os.close(self.fd)
-            self.path.unlink()
-            raise
-
-    def now(self) -> int:
-        return time.monotonic_ns() // 1_000_000
-
-    @contextmanager
-    def locked(self):
-        import fcntl
-
-        until = time.monotonic() + 0.1
-        while True:
-            try:
-                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= until:
-                    raise TimeoutError("Publication lock unavailable") from None
-                time.sleep(0.0005)
-        try:
-            yield self.data
-        finally:
-            fcntl.flock(self.fd, fcntl.LOCK_UN)
-
-    def close(self):
-        self.path.unlink()
-        self.data.close()
-        os.close(self.fd)
-
-
 class Publisher:
     def __init__(self, channel: str):
         if not re.fullmatch("[a-f0-9]{32}", channel):
             raise ValueError("Use a private channel ID of 32 lowercase hex characters")
+        if sys.platform != "win32":
+            raise RuntimeError("Live OBS shared-memory publisher requires Windows")
         self._staging = np.empty((HEIGHT, WIDTH, 4), np.uint8)
         self._entries = bytearray(SLOTS * ENTRY.size)
         self._repeat = self._serial = 0
         self._last = -1
         self._previous = None
         self._previous_frame: np.ndarray | None = None
-        name = "privacy-" + channel
-        if sys.platform == "win32":
-            self._bus = _Win(name)
-        elif sys.platform == "linux":
-            self._bus = _Linux(name)
-        else:
-            raise RuntimeError("No publisher for this platform")
+        self._bus = _Win("screen-redact-" + channel)
         try:
             self.black()
         except BaseException:

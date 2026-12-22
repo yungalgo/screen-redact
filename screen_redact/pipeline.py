@@ -136,6 +136,7 @@ class ScreenRedactor:
     def __init__(
         self, model_dir: str | Path, *, device: str = "cuda", classifier_dir: str | Path | None = None,
         require_classifier: bool = False, blocklist_path: str | Path | None = None, allowlist_path: str | Path | None = None,
+        blocklist_required: bool = False, allowlist_required: bool = False,
         classifier_threshold: float | None = None, redact_home_paths: bool = False, retroactive_typing: bool = True,
         hover_lock: bool = True, lookahead_window_frames: int = 180, fixed_rec: bool = True,
     ):
@@ -149,7 +150,8 @@ class ScreenRedactor:
             raise FileNotFoundError(f"Ettin2D classifier required but not found under {cls_root}")
         else:
             self.classifier = None
-        self.blocklist, self.allowlist = load_blocklist(blocklist_path), load_allowlist(allowlist_path)
+        self.blocklist = load_blocklist(blocklist_path, required=blocklist_required)
+        self.allowlist = load_allowlist(allowlist_path, required=allowlist_required)
         self.redact_home_paths, self.hover_lock = bool(redact_home_paths), bool(hover_lock)
         cls_thr = self.classifier.threshold if self.classifier is not None else 0.30
         self.ledger = SessionLedger(thr_lock=max(0.88, cls_thr + 0.25), thr_soft=cls_thr, lookahead_window_frames=max(30, int(lookahead_window_frames)), bridge_radius=2, enable_retro_prefix=retroactive_typing)

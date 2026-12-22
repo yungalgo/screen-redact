@@ -119,7 +119,8 @@ class Recognizer:
                 for ck in self._pos_buckets.get((bx + dx, by + dy), ()):
                     px, py, pw, ph = ck
                     if (
-                        abs(rect.x - px) <= 6 and abs(rect.y - py) <= 6 and abs(rect.w - pw) <= 16 and abs(rect.h - ph) <= 6
+                        px - 3 <= rect.x and rect.right <= px + pw + 3
+                        and abs(rect.x - px) <= 6 and abs(rect.y - py) <= 6 and abs(rect.w - pw) <= 16 and abs(rect.h - ph) <= 6
                         and px + pw <= width and py + ph <= height
                         and (entry := self.pos_cache.get(ck)) is not None
                         and cv2.norm(bgr[py : py + ph, px : px + pw], entry[0], cv2.NORM_INF) <= self.noise_tol

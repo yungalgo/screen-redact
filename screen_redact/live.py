@@ -7,6 +7,7 @@ import ctypes
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import time
@@ -189,9 +190,30 @@ def stream_dshow(
             thread.join(timeout=2)
 
 
+def resolve_channel_id() -> str:
+    """Resolve private 32-hex OBS channel ID, auto-creating in %LOCALAPPDATA%\\screen-redact\\channel.txt on Windows."""
+    if (env_ch := os.environ.get("SCREEN_REDACT_CHANNEL", "").strip()):
+        return env_ch
+    if (local := Path("channel.txt")).is_file():
+        ch = local.read_text(encoding="utf-8").strip()
+        if re.fullmatch(r"[a-f0-9]{32}", ch):
+            return ch
+    if sys.platform == "win32" and (appdata := os.environ.get("LOCALAPPDATA", "").strip()):
+        auto = Path(appdata) / "screen-redact" / "channel.txt"
+        if auto.is_file():
+            ch = auto.read_text(encoding="utf-8").strip()
+            if re.fullmatch(r"[a-f0-9]{32}", ch):
+                return ch
+        ch = secrets.token_hex(16)
+        auto.parent.mkdir(parents=True, exist_ok=True)
+        auto.write_text(ch, encoding="ascii")
+        return ch
+    return required_env("SCREEN_REDACT_CHANNEL")
+
+
 def main():
     p = argparse.ArgumentParser(description="screen-redact live OBS runner")
-    for flag in ("--check", "--slate", "--capture", "--require-classifier", "--debug-overlay"):
+    for flag in ("--check", "--slate", "--capture", "--require-classifier", "--allow-floor-only", "--debug-overlay"):
         p.add_argument(flag, action="store_true")
     p.add_argument("--settings", type=Path, default=None)
     args = p.parse_args()
@@ -201,10 +223,14 @@ def main():
         raise RuntimeError("Live DirectShow capture requires Windows")
     cv2.setNumThreads(4)
     cfg = load_settings(args.settings)
+    # Fail-closed default: always require the neural Ettin-2D classifier unless explicitly opted out.
+    req_cls = not args.allow_floor_only
     scanner = ScreenRedactor(
         required_env("SCREEN_REDACT_MODEL_DIR"),
         classifier_dir=os.environ.get("SCREEN_REDACT_CLASSIFIER_DIR", "").strip() or None,
-        require_classifier=args.require_classifier, blocklist_path=cfg.blocklist_path, allowlist_path=cfg.allowlist_path,
+        require_classifier=req_cls,
+        blocklist_path=cfg.blocklist_path, allowlist_path=cfg.allowlist_path,
+        blocklist_required=cfg.blocklist_required, allowlist_required=cfg.allowlist_required,
         classifier_threshold=cfg.threshold, redact_home_paths=cfg.redact_home_paths, retroactive_typing=cfg.retroactive_typing,
         hover_lock=cfg.hover_lock, lookahead_window_frames=max(180, (cfg.fps * cfg.delay_ms) // 1000 + 30),
     )
@@ -216,11 +242,11 @@ def main():
     if args.slate:
         from .slate import play
 
-        with Publisher(required_env("SCREEN_REDACT_CHANNEL")) as sink:
+        with Publisher(resolve_channel_id()) as sink:
             play(scanner, sink, cfg.delay_ms)
         return
     try:
-        with Publisher(required_env("SCREEN_REDACT_CHANNEL")) as sink:
+        with Publisher(resolve_channel_id()) as sink:
             idx = resolve_dshow_index(required_env("SCREEN_REDACT_FFMPEG"), required_env("SCREEN_REDACT_CAPTURE_NAME"))
             stream_dshow(scanner, sink, idx, cfg.delay_ms, capture_fps=int(os.environ.get("SCREEN_REDACT_CAPTURE_FPS", str(cfg.fps)).strip() or str(cfg.fps)), debug_overlay=args.debug_overlay, settings=cfg)
     finally:

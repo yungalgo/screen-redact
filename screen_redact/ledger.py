@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from functools import lru_cache
 from threading import Lock
@@ -72,11 +72,11 @@ class _RetroTarget:
 class SessionLedger:
     """Thread-safe RAM-only monotonic PII ledger with cached Aho-Corasick & Y-band retro index."""
 
-    def __init__(self, *, thr_lock: float = 0.75, thr_soft: float = 0.35, min_ledger_chars: int = 6, max_retro_targets: int = 512, lookahead_window_frames: int = 90, bridge_radius: int = 3, enable_retro_prefix: bool = True):
-        self.thr_lock, self.thr_soft, self.min_ledger_chars = float(thr_lock), float(thr_soft), int(min_ledger_chars)
+    def __init__(self, *, thr_lock: float = 0.75, thr_soft: float = 0.35, min_ledger_chars: int = 6, max_confirmed: int = 512, max_retro_targets: int = 512, lookahead_window_frames: int = 90, bridge_radius: int = 3, enable_retro_prefix: bool = True):
+        self.thr_lock, self.thr_soft, self.min_ledger_chars, self.max_confirmed = float(thr_lock), float(thr_soft), int(min_ledger_chars), max(16, int(max_confirmed))
         self.lookahead_window_frames, self.bridge_radius, self.enable_retro_prefix = int(lookahead_window_frames), int(bridge_radius), bool(enable_retro_prefix)
         self._lock = Lock()
-        self._confirmed_strings: dict[str, int] = {}
+        self._confirmed_strings: OrderedDict[str, int] = OrderedDict()
         self._ac_goto: list[dict[str, int]] = []
         self._ac_fail: list[int] = []
         self._ac_out: list[int] = []
@@ -130,7 +130,9 @@ class SessionLedger:
                 fail[u] = goto[f].get(ch, 0)
                 out[u] = max(out[u], out[fail[u]])
         self._ac_goto, self._ac_fail, self._ac_out, self._ac_dirty = goto, fail, out, False
-        self._ac_line_cache.clear()
+        # Replace (never .clear() in place!) so concurrent resolve() calls holding a snapshot
+        # of the previous cache dict cannot write stale "no match" entries into the new cache.
+        self._ac_line_cache = {}
 
     def _rebuild_retro_locked(self) -> None:
         bands: dict[int, list[_RetroTarget]] = {}
@@ -148,9 +150,17 @@ class SessionLedger:
         if not clean:
             return
         folded, words = ocr_fold(clean), clean.split()
-        if allow_global_ledger and not (len(words) == 1 and clean.isalpha() and clean.islower()) and len(clean) >= self.min_ledger_chars and sum(ch.isalnum() for ch in clean) >= 4 and len(words) <= 8 and folded not in self._confirmed_strings:
-            self._confirmed_strings[folded] = len(clean)
-            self._ac_dirty = True
+        if allow_global_ledger and not (len(words) == 1 and clean.isalpha() and clean.islower()) and len(clean) >= self.min_ledger_chars and sum(ch.isalnum() for ch in clean) >= 4 and len(words) <= 8:
+            if folded in self._confirmed_strings:
+                self._confirmed_strings.move_to_end(folded)
+            else:
+                # Prune earlier shorter typed prefixes subsumed by this full secret
+                for prev in [k for k in self._confirmed_strings if len(k) < len(folded) and folded.startswith(k)]:
+                    del self._confirmed_strings[prev]
+                self._confirmed_strings[folded] = len(clean)
+                while len(self._confirmed_strings) > self.max_confirmed:
+                    self._confirmed_strings.popitem(last=False)
+                self._ac_dirty = True
         if len(clean) >= 4 and sum(ch.isalnum() for ch in clean) >= 3 and len(words) <= 8:
             self._retro_targets.append(_RetroTarget(frame_seq, ln.region, span_box, folded, span_box[1] + span_box[3] // 2))
             self._retro_dirty = True

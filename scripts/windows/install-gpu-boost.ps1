@@ -1,10 +1,12 @@
-<#
+﻿<#
 .SYNOPSIS
     One-time elevated setup so non-admin desktop launches of screen-redact lock NVIDIA boost clocks
     without UAC prompts (preventing Windows PowerMizer P8 210 MHz throttling during live streaming).
 .NOTES
     Run once in an Administrator PowerShell window. Clocks are automatically reset to default when
     screen-redact exits.
+    Security: Tasks invoke the immutable system nvidia-smi.exe directly — NO script files are
+    written to any user-writable directory.
 #>
 param(
     [string]$User = $env:USERNAME,
@@ -20,36 +22,45 @@ if (-not $isAdmin) {
     throw "Run this installer once in an Administrator PowerShell window."
 }
 
-$Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$onScript = Join-Path $Root "gpu-boost-on.ps1"
-$offScript = Join-Path $Root "gpu-boost-off.ps1"
+$smiCmd = Get-Command "nvidia-smi.exe" -ErrorAction Stop
+$smiPath = (Resolve-Path $smiCmd.Source).Path
+$sysRoot = [Environment]::GetFolderPath("System")
+$progFiles = [Environment]::GetFolderPath("ProgramFiles")
+if (-not ($smiPath.StartsWith($sysRoot, [StringComparison]::OrdinalIgnoreCase) -or $smiPath.StartsWith($progFiles, [StringComparison]::OrdinalIgnoreCase))) {
+    throw "Refusing to register SYSTEM task for nvidia-smi.exe outside System32 / Program Files: $smiPath"
+}
 
-$maxGr = (nvidia-smi --query-gpu=clocks.max.gr --format=csv,noheader,nounits | Select-Object -First 1).Trim()
-$maxMem = (nvidia-smi --query-gpu=clocks.max.mem --format=csv,noheader,nounits | Select-Object -First 1).Trim()
-if (-not $maxGr) { throw "nvidia-smi not found or no NVIDIA GPU detected." }
+$maxGr = (& $smiPath --query-gpu=clocks.max.gr --format=csv,noheader,nounits | Select-Object -First 1).Trim()
+$maxMem = (& $smiPath --query-gpu=clocks.max.mem --format=csv,noheader,nounits | Select-Object -First 1).Trim()
+if (-not $maxGr -or -not $maxMem) { throw "nvidia-smi not found or no NVIDIA GPU detected." }
 
 $loGr = [Math]::Min($MinGraphicsMHz, [int]$maxGr)
 $loMem = [Math]::Min($MinMemoryMHz, [int]$maxMem)
 
-Set-Content -Path $onScript -Encoding ASCII -Value @"
-nvidia-smi -lgc $loGr,$maxGr | Out-Null
-nvidia-smi -lmc $loMem,$maxMem | Out-Null
-"@
-Set-Content -Path $offScript -Encoding ASCII -Value @"
-nvidia-smi -rgc | Out-Null
-nvidia-smi -rmc | Out-Null
-"@
+# Clean up any legacy writable script files left by earlier installs.
+$Root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+foreach ($legacy in @("gpu-boost-on.ps1", "gpu-boost-off.ps1")) {
+    $lp = Join-Path $Root $legacy
+    if (Test-Path $lp) { Remove-Item -Force $lp }
+}
 
 $principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
 
+$onActions = @(
+    (New-ScheduledTaskAction -Execute $smiPath -Argument "-lgc $loGr,$maxGr"),
+    (New-ScheduledTaskAction -Execute $smiPath -Argument "-lmc $loMem,$maxMem")
+)
+$offActions = @(
+    (New-ScheduledTaskAction -Execute $smiPath -Argument "-rgc"),
+    (New-ScheduledTaskAction -Execute $smiPath -Argument "-rmc")
+)
+
 Register-ScheduledTask -TaskName "ScreenRedactGpuBoostOn" `
-    -Action (New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$onScript`"") `
-    -Principal $principal -Settings $settings -Force | Out-Null
+    -Action $onActions -Principal $principal -Settings $settings -Force | Out-Null
 
 Register-ScheduledTask -TaskName "ScreenRedactGpuBoostOff" `
-    -Action (New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$offScript`"") `
-    -Principal $principal -Settings $settings -Force | Out-Null
+    -Action $offActions -Principal $principal -Settings $settings -Force | Out-Null
 
 # Grant Task Scheduler COM Execute (GRGX) permission directly to the local user SID so non-admin
 # launches can trigger ScreenRedactGpuBoostOn/Off with zero UAC prompts.
@@ -67,4 +78,4 @@ foreach ($name in @("ScreenRedactGpuBoostOn", "ScreenRedactGpuBoostOff")) {
     }
 }
 
-Write-Host "Installed zero-UAC GPU boost tasks for $User ($sid): graphics ${loGr}-${maxGr} MHz, memory ${loMem}-${maxMem} MHz."
+Write-Host "Installed zero-UAC GPU boost tasks (direct $smiPath, no scripts) for $User ($sid): graphics ${loGr}-${maxGr} MHz, memory ${loMem}-${maxMem} MHz."

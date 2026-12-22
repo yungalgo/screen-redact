@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import OrderedDict
@@ -25,15 +26,15 @@ from .types import OcrLine, TextSpan
 _METRIC_RE = re.compile(r"^\d+(?:\.\d+)?\s*(?:ms|s|fp[s59]|hz|ghz|mhz|gb|mb|kb|tb|px|%|x\d+)$", re.IGNORECASE)
 _PCT_CLUSTER_RE = re.compile(r"^(?:\d{1,3}%[\sA-Za-z0-9]{0,3}){2,}$")
 _DIFFSTAT_RE = re.compile(r"^[|\s\d]*[+\-]{3,}[|\s\d+\-]*$")
-_TIME_RE = re.compile(r"\d{1,2}(?:[:.]\d{2}|\d{2})[\s.]*[AP]M\b", re.IGNORECASE)
+_TIME_RE = re.compile(r"(?<![A-Za-z])\d{1,2}(?:[:.]\d{2}[\s.]*|\d{2}\s+)[AP]M\b", re.IGNORECASE)
 _MENU_DATE_RE = re.compile(r"^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+[A-Z][a-z]{2}\s+\d{1,2}\b", re.IGNORECASE)
 _MONTH_DATE_RE = re.compile(r"^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]{0,7}\s+\d{1,2},?\s+20\d{2}$", re.IGNORECASE)
-_MACCY_HINT_RE = re.compile(r"to\s*\(?un\)?pin|to\s+delete", re.IGNORECASE)
+_MACCY_HINT_RE = re.compile(r"^press\s+.{1,8}\s+to\s+(?:\(?un\)?pin|delete)\.?$", re.IGNORECASE)
 _MACCY_HDR_RE = re.compile(r"^(?:maccy(?:\s*q)?|type\s+to\s+search\.{0,3})$", re.IGNORECASE)
 _SHORT_NUM_PAIR_RE = re.compile(r"^(?:\d{1,2}|[A-Za-z])\s+\d{1,2}$")
 _UI_COUNTER_RE = re.compile(r"^(?:[|Il1!♡♥★☆•·]{1,4}\s+)?\d{1,4}(?:\.\d+)?[KkMm]?\s*[|♡♥•·/]\s*(?:[|Il1!♡♥★☆•·]{1,3}\s+)?\d{1,4}(?:\.\d+)?[KkMm]?$")
 _DEV_PORT_RE = re.compile(r"^port\s+\d{2,5}$", re.IGNORECASE)
-_SHELL_PROMPT_RE = re.compile(r"^[a-z0-9._-]+@[a-z0-9_-]+(?:\s*[~/][^\s$]*)?$", re.IGNORECASE)
+_SHELL_PROMPT_RE = re.compile(r"^[a-z][a-z0-9._-]{1,24}@[a-z][a-z0-9-]{1,31}(?:(?:\s+|:)[~/][^\s$]*\s*[$%#]?|\s*[$%#])$")
 _PUBLIC_URL_RE = re.compile(r"^(?:https?://)?(?:github\.com|gitlab\.com|huggingface\.co|pypi\.org|npmjs\.com)/[^\s@]+$", re.IGNORECASE)
 _SAFE_INT_ENV_RE = re.compile(r"^(?!.*(?:PIN|CVV|CVC|OTP|CODE|PASS|AUTH|SECRET|TOKEN|KEY))[A-Z][A-Z0-9_]{2,}=\d{1,4}$")
 _PASCAL_RE = re.compile(r"^(?:[a-z]{2,})?(?:[A-Z][a-z]{1,}){3,}$")
@@ -61,10 +62,12 @@ def _is_non_pii_ui_artifact(raw: str, full_line: str, line_conf: float = 1.0) ->
         return True
     if (_PUBLIC_URL_RE.fullmatch(clean) and "@" not in full_line) or _SAFE_INT_ENV_RE.fullmatch(full):
         return True
-    if clean.isalpha() and _PASCAL_RE.fullmatch(clean) and not _SECRET_CTX_RE.search(full_line):
+    if _SECRET_CTX_RE.search(full_line):
+        return False
+    if clean.isalpha() and _PASCAL_RE.fullmatch(clean):
         return True
     if (
-        _TIME_RE.search(clean) or _MONTH_DATE_RE.fullmatch(clean) or _MACCY_HINT_RE.search(full_line)
+        _TIME_RE.search(clean) or _MONTH_DATE_RE.fullmatch(clean) or _MACCY_HINT_RE.fullmatch(full)
         or _MACCY_HDR_RE.fullmatch(clean) or _SHELL_PROMPT_RE.fullmatch(clean) or _UI_COUNTER_RE.fullmatch(full)
         or (_SHORT_NUM_PAIR_RE.fullmatch(clean) and len(full) <= 6) or _DEV_PORT_RE.fullmatch(clean)
         or (clean.lstrip("@•·●○ ").lower() in _SIDEBAR_LABELS and len(full) <= 16)
@@ -84,6 +87,13 @@ class Ettin2DClassifier:
         if not onnx_path.is_file() or not (tok_path := root / "tokenizer.json").is_file():
             raise FileNotFoundError(f"Missing ettin_2d ONNX or tokenizer.json in {root}")
 
+        model_hash = hashlib.sha256(onnx_path.read_bytes()).hexdigest()
+        sums_path = root / "SHA256SUMS"
+        if sums_path.is_file():
+            expected = {parts[1]: parts[0].lower() for ln in sums_path.read_text(encoding="utf-8").splitlines() if len(parts := ln.strip().split()) == 2}
+            if (want := expected.get(onnx_path.name)) and want != model_hash:
+                raise RuntimeError(f"SHA-256 mismatch on {onnx_path.name}: expected {want}, got {model_hash}")
+
         from tokenizers import Tokenizer
 
         self.tokenizer = Tokenizer.from_file(str(tok_path))
@@ -97,7 +107,7 @@ class Ettin2DClassifier:
         opt_l = min(max_l, max(min_l, 512))
         self.session = open_ort_session(
             onnx_path, device=device, label="Ettin2DClassifier",
-            trt=(onnx_path, f"ettin_fp16_b6_{min_l}_{max_l}", f"input_ids:1x{min_l},attention_mask:1x{min_l},bboxes:1x{min_l}x6", f"input_ids:2x{opt_l},attention_mask:2x{opt_l},bboxes:2x{opt_l}x6", f"input_ids:6x{max_l},attention_mask:6x{max_l},bboxes:6x{max_l}x6", 4096),
+            trt=(onnx_path, f"ettin_fp16_b6_{model_hash[:12]}_{min_l}_{max_l}", f"input_ids:1x{min_l},attention_mask:1x{min_l},bboxes:1x{min_l}x6", f"input_ids:2x{opt_l},attention_mask:2x{opt_l},bboxes:2x{opt_l}x6", f"input_ids:6x{max_l},attention_mask:6x{max_l},bboxes:6x{max_l}x6", 4096),
         )
         self.input_names = [i.name for i in self.session.get_inputs()]
         self.output_name = self.session.get_outputs()[0].name

@@ -25,11 +25,15 @@ _URI_CRED_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{1,15}://[^/\s:@]{1,64}:([^/\s
 _AUTH_HEADER_RE = re.compile(r"\b(?:Authorization\s*:\s*)?(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24})(?![A-Za-z0-9._%+-])")
 _HOME_PATH_USER_RE = re.compile(r"(?:(?:/Users|/home)/|[A-Za-z]:\\Users\\)([A-Za-z0-9._-]{2,32})(?=[/\\]|$)")
-_PASSWORD_INLINE_RE = re.compile(r"\b(?:password|passwd|passphrase|secret_key|api_secret|client_secret)\s*[:=]\s*['\"]?([^\s'\",;]{4,})", re.IGNORECASE)
+_PASSWORD_INLINE_RE = re.compile(
+    r"(?:^|[\s\"'({,\[])(?:[A-Za-z0-9_]*_)?(?:password|passwd|passphrase|secret_key|api_secret|client_secret|auth_token|access_token)\"?\s*[:=]\s*['\"]?([^\s'\",;}\]]{4,})",
+    re.IGNORECASE,
+)
+_ENV_VAR_REF_RE = re.compile(r"^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}?|[A-Z_][A-Z0-9_]*)$")
 _CARD_CANDIDATE_RE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
 _SAFE_HOME_USERS = frozenset({"shared", "public", "default", "all users", "runner", "root", "ubuntu", "admin", "user"})
 _CODE_PLACEHOLDERS = frozenset({"none", "null", "true", "false", "undefined", "str", "string"})
-_CODE_PREFIXES = ("os.", "env.", "process.env", "config.", "settings.", "self.", "$")
+_CODE_PREFIXES = ("os.", "env.", "process.env", "config.", "settings.", "self.")
 
 
 def luhn_valid(digits: str) -> bool:
@@ -44,9 +48,14 @@ def luhn_valid(digits: str) -> bool:
     return total % 10 == 0
 
 
-def load_blocklist(path: str | Path | None) -> tuple[str, ...]:
+def load_blocklist(path: str | Path | None, *, required: bool = False) -> tuple[str, ...]:
     """Load local user list terms (one per line, # comments ignored). Never echoes entries."""
-    if not path or not (p := Path(path)).is_file():
+    if not path:
+        return ()
+    p = Path(path)
+    if not p.is_file():
+        if required:
+            raise FileNotFoundError(f"Configured list file not found: {p}")
         return ()
     return tuple(
         dict.fromkeys(
@@ -73,8 +82,9 @@ def _scan_line_floor_cached(
     hits.extend((m.start(1), m.end(1), "floor:uri_secret") for m in _URI_CRED_RE.finditer(text))
     hits.extend((m.start(1), m.end(1), "floor:auth_header") for m in _AUTH_HEADER_RE.finditer(text))
     for m in _PASSWORD_INLINE_RE.finditer(text):
-        low = m.group(1).lower()
-        if low not in _CODE_PLACEHOLDERS and not low.startswith(_CODE_PREFIXES):
+        val = m.group(1)
+        low = val.lower()
+        if low not in _CODE_PLACEHOLDERS and not low.startswith(_CODE_PREFIXES) and not _ENV_VAR_REF_RE.fullmatch(val):
             hits.append((m.start(1), m.end(1), "floor:password"))
     hits.extend((m.start(1), m.end(1), "floor:email") for m in _EMAIL_RE.finditer(text))
     if redact_home_paths:

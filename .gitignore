@@ -4,6 +4,8 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+obs/build/
+obs/.build-cache/
 data/
 checkpoints/
 models/
@@ -13,6 +15,7 @@ models/
 *.mp4
 *.mkv
 *.png
+!docs/assets/*.png
 *.jpg
 .DS_Store
 .pytest_cache/

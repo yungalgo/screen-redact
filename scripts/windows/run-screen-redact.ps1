@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Launch screen-redact live DirectShow capture -> fail-closed Gate -> OBS Filtered desktop.
+    Launch screen-redact live DirectShow capture -> fail-closed Gate -> OBS Screen Redact source.
 .EXAMPLE
     .\scripts\windows\run-screen-redact.ps1 -Check
     .\scripts\windows\run-screen-redact.ps1 -Capture -Device "AVerMedia HD Capture GC573 1"
@@ -43,19 +43,29 @@ $allowlist = Join-Path $Root "allowlist.txt"
 if (Test-Path $allowlist) { $env:SCREEN_REDACT_ALLOWLIST = $allowlist }
 
 if ($Check) {
-    & $VenvPython -m screen_redact.live --check --require-classifier
+    & $VenvPython -m screen_redact.live --check
     exit $LASTEXITCODE
 }
 
-$channelFile = Join-Path $Root "channel.txt"
-if (-not (Test-Path $channelFile)) {
+# PowerShell 5.1 & 7+ compatible CSPRNG channel ID synced to %LOCALAPPDATA%\screen-redact\channel.txt
+# so the OBS "Screen Redact" source auto-connects with zero copy-pasting when Channel ID is blank.
+$autoDir = Join-Path $env:LOCALAPPDATA "screen-redact"
+$autoChannelFile = Join-Path $autoDir "channel.txt"
+$localChannelFile = Join-Path $Root "channel.txt"
+
+if (Test-Path $localChannelFile) {
+    $ch = (Get-Content $localChannelFile -Raw).Trim()
+} elseif (Test-Path $autoChannelFile) {
+    $ch = (Get-Content $autoChannelFile -Raw).Trim()
+} else {
     $bytes = New-Object byte[] 16
-    [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
     $ch = -join ($bytes | ForEach-Object { $_.ToString("x2") })
-    Set-Content -Path $channelFile -Value $ch -Encoding ASCII -NoNewline
-    Write-Host "Generated new private OBS channel ID in $channelFile (paste it into OBS Filtered desktop source properties)."
 }
-$env:SCREEN_REDACT_CHANNEL = (Get-Content $channelFile -Raw).Trim()
+if (-not (Test-Path $autoDir)) { New-Item -ItemType Directory -Force -Path $autoDir | Out-Null }
+Set-Content -Path $autoChannelFile -Value $ch -Encoding ASCII -NoNewline
+$env:SCREEN_REDACT_CHANNEL = $ch
 
 switch ($MaskColor) {
     "slate" { $env:SCREEN_REDACT_MASK_RGB = "26,30,34"; $env:SCREEN_REDACT_MASK_BORDER_RGB = "64,72,80" }
@@ -64,7 +74,7 @@ switch ($MaskColor) {
 }
 
 if ($Slate) {
-    & $VenvPython -m screen_redact.live --slate --require-classifier
+    & $VenvPython -m screen_redact.live --slate
     exit $LASTEXITCODE
 }
 
@@ -80,7 +90,7 @@ $env:SCREEN_REDACT_FFMPEG = $ffmpeg
 $env:SCREEN_REDACT_CAPTURE_NAME = $Device
 $env:SCREEN_REDACT_CAPTURE_FPS = "$CaptureFps"
 
-$pyArgs = @("-m", "screen_redact.live", "--capture", "--require-classifier")
+$pyArgs = @("-m", "screen_redact.live", "--capture")
 if ($DebugOverlay) { $pyArgs += "--debug-overlay" }
 & $VenvPython @pyArgs
 exit $LASTEXITCODE
