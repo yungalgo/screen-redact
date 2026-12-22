@@ -2,7 +2,9 @@
 
 # screen-redact
 
-**Open-source (`Apache-2.0`), fail-closed secret & PII redaction for `2560x1440 @ 60 FPS` coding livestreams in OBS.**
+**The fastest open-source, fail-closed secret & PII redactor for `2560x1440 @ 60 FPS` coding livestreams.**
+
+**4x the pixels and 2x the frame rate of 720p@30fps** | **`10.1 ms` p50 / `31.5 ms` p95** live on RTX 3090 | **`100.0%` recall, `0` flickers** on VibeStreamBench | **`17` Z3 formal proofs** | **100% ungated `Apache-2.0` weights**
 
 [![CI](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml/badge.svg)](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yungalgo/screen-redact?color=2ecc71)](https://github.com/yungalgo/screen-redact/releases/latest)
@@ -25,16 +27,17 @@
 
 Vibe coding on stream has been taking off (especially after the xQc stream), with more people building live using agents like [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex).
 
-There has not really been a good open system to protect against PII and secret key leaks while streaming live. Existing options fall short in one of three ways: regexes and traditional PII libraries miss bare passwords, DB URIs, and custom tokens; general-purpose NER models are too slow for `1440p @ 60 FPS` (blowing past a 49 ms frame budget) or flicker across frames; and commercial tools keep their weights closed.
+There has not really been a serious open system to protect against PII and secret leaks at livestream speed. Closed projects like [Blink](https://huggingface.co/Igorblinkk/Blink-4.3M) claim near-perfect scores on their own self-designed benchmark ([StreamBench](https://github.com/IgorBlink/StreamBench)), which grades synthetic pixel-art games, outdoor street signs, and a Clean split that is half Russian Cyrillic, while shipping zero public weights to verify any of it. Meanwhile, open general-purpose models like NVIDIA `gliner-PII` (`124.7 ms` p95) and `GLiNER2` (`72.6 ms` p95) blow past a `49 ms` budget at `1440p`, and regexes or Microsoft Presidio miss bare passwords, DB URIs, and custom tokens.
 
-So I built `screen-redact` to solve this locally and openly.
+So I built `screen-redact` to beat every open baseline on recall, false positives, and `1440p @ 60 FPS` speed, with every single weight, proof, benchmark, and line of C++/Python code completely open. Even standalone (no regex floor, no ledger), our 32M distilled model (`screen-redact-32m`) outperforms NVIDIA's 435M `gliner-PII` on recall (`95.7%` vs `89.0%`) and clean word loss (`2.3x` lower) while running `4.1x` faster (`30.6 ms` vs `124.7 ms` p95).
 
 Core features:
-- **On-device fail-closed OBS pipeline:** stock PaddleOCR v5 + our distilled `screen-redact-32m` model + native C++ OBS plugin (`200 ms` watchdog that drops to black if anything stalls).
-- **Custom dataset builder & fine-tuning:** scripts to generate your own training data and run a quick fine-tune/distillation pass for your own apps and themes.
+- **Native `2560x1440 @ 60 FPS` fail-closed OBS pipeline:** stock PaddleOCR v5 + our distilled `screen-redact-32m` 2D transformer in TensorRT FP16 + native C++ OBS plugin (`200 ms` watchdog that drops to black if anything stalls).
+- **Formally verified safety invariants:** `17` Z3 SMT proofs (`UNSAT`) and `29` Hypothesis property tests running in CI on every commit.
+- **Custom dataset builder & fine-tuning:** scripts to generate your own training data and run a fast fine-tune/distillation pass for your own apps and themes.
 - **Customizable configuration:** `settings.json` plus `blocklist.txt` and `allowlist.txt` for buffer delay, FPS, thresholds, hover lock, retroactive typing, and mask colors.
 - **Open benchmark (`VibeStreamBench`):** reproducible `2560x1440` streaming benchmark with adapters to compare against other tools.
-- **Built for one setup, easy to extend:** tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture), and open-source contributions are welcome to support other operating systems, capture paths, or resolutions.
+- **Built for one setup, easy to extend:** tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture), and open-source contributions are welcome for other operating systems, capture paths, or resolutions.
 
 ---
 
