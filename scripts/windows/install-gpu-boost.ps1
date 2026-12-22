@@ -5,7 +5,7 @@
 .NOTES
     Run once in an Administrator PowerShell window. Clocks are automatically reset to default when
     stream-shield exits.
-    Security: Tasks invoke the immutable system nvidia-smi.exe directly — NO script files are
+    Security: Tasks invoke the immutable system nvidia-smi.exe directly. No script files are
     written to any user-writable directory.
 #>
 param(

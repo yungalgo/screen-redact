@@ -34,6 +34,8 @@ With coding agents like [OMP](https://github.com/can1357/oh-my-pi), [Pi](https:/
   <a href="https://x.com/gabexeet/status/2131604208357106116">
     <img src="docs/assets/xqc-vibecoding.gif" alt="xQc vibecoding live on stream with AI coding agents" width="680" />
   </a>
+  <br/>
+  <sub>Clip via <a href="https://x.com/gabexeet/status/2131604208357106116">@gabexeet</a></sub>
 </div>
 
 I wanted something I could put in front of my own live coding sessions as a line of defense in case I flashed an API key or personal info. I searched around, and nothing worked out of the box to the bar I wanted: no FPS drop, clean redaction quality, low latency, and fully local. So I created Stream Shield.
@@ -44,11 +46,11 @@ I wanted something I could put in front of my own live coding sessions as a line
 
 | If you want to... | Start here |
 |---|---|
-| **1. Stream live in OBS** *(Windows + NVIDIA GPU, pre-trained weights)* | Run [`setup.ps1`](#quickstart) (installs Python/TensorRT, verifies models, installs the OBS plugin) |
+| **1. Stream live in OBS** *(Windows + NVIDIA GPU, pre-trained weights)* | Follow [Quickstart](#quickstart) (one setup script + OBS source) |
 | **2. Tune policy or train on your own apps** *(custom themes, blocklists, fine-tune)* | Edit [Configuration](#configuration--limits) or run the [dataset builder & fine-tuner](#train-on-your-own-apps) |
 | **3. Benchmark redactors or use the 32M model standalone** *(Apache-2.0 ONNX)* | Run [VibeStreamBench](bench/README.md) or grab [`yungalgo/stream-shield-32m`](https://huggingface.co/yungalgo/stream-shield-32m) |
 
-Built and tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture); PRs for other OSes, capture paths, or resolutions are welcome.
+Built and tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture). PRs for other OSes, capture paths, or resolutions are welcome.
 
 ---
 
@@ -56,24 +58,29 @@ Built and tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture); PRs fo
 
 **Requirements:** Windows 10/11 + NVIDIA GPU (tested on RTX 3090), OBS Studio 30+, [`uv`](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`), and FFmpeg (`winget install Gyan.FFmpeg`).
 
+**1. Clone and run one-command setup** (installs Python 3.12 + CUDA 12 / TensorRT 10, SHA-256 verified models, pre-built `stream-shield-obs.dll`, and runs a GPU self-check):
+
 ```powershell
 git clone https://github.com/yungalgo/stream-shield.git
 cd stream-shield
-
-# 1. One-command setup: Python 3.12 + CUDA/TensorRT 10, SHA-256 verified models,
-#    pre-built OBS plugin (stream-shield-obs.dll), and GPU self-check:
 .\scripts\windows\setup.ps1
+```
 
-# 2. (Recommended, once in Admin PowerShell) Lock NVIDIA boost clocks via direct nvidia-smi tasks:
+**2. Lock NVIDIA boost clocks** *(recommended, once in an Administrator PowerShell; prevents PowerMizer P8 throttling via direct `nvidia-smi` tasks)*:
+
+```powershell
 .\scripts\windows\install-gpu-boost.ps1
+```
 
-# 3. In OBS Studio: remove raw capture sources, add "Stream Shield", leave Channel ID blank.
+**3. Configure OBS Studio:** Remove raw display/capture sources from your streaming scene, add **Stream Shield**, and leave **Channel ID** blank (auto-connects locally).
 
-# 4. Start live 60 FPS filtered capture (replace with your DirectShow device name):
+**4. Start live 60 FPS capture** (replace with your DirectShow capture device name):
+
+```powershell
 .\scripts\windows\run-stream-shield.ps1 -Capture -Device "AVerMedia HD Capture GC573 1"
 ```
 
-Useful flags: `-DebugOverlay` draws live OCR/mask boxes and latency; `-Slate` tests OBS connectivity without a capture card. To build `stream-shield-obs.dll` from source instead of using the release binary, run `.\obs\build-obs-dll.ps1` (requires Visual Studio C++ Build Tools + CMake).
+Useful flags: `-DebugOverlay` shows live OCR/mask boxes and latency; `-Slate` verifies OBS connectivity without a capture card. To build `stream-shield-obs.dll` from source instead of using the release binary, run `.\obs\build-obs-dll.ps1` (Visual Studio C++ Build Tools + CMake).
 
 ---
 
@@ -108,7 +115,7 @@ uv run vibestream-bench --adapters stream-shield stream-shield-32m-only regex-fl
 
 ![End-to-end 2560x1440 @ 60 FPS latency across 5 workloads and 10s live Gate test on RTX 3090](docs/assets/rtx3090-latency.png)
 
-Distillation ablations (`68M -> 32M -> 17M`), held-out real-desktop OCR metrics (`0/305` misses, `0.00%` clean-screen FP), CPU hot-path speedups, **17 Z3 SMT proofs**, and **29 Hypothesis property tests** live in [`docs/benchmarks.md`](docs/benchmarks.md).
+Full distillation ablations (`68M -> 32M -> 17M`), held-out real-desktop OCR numbers (`0/305` misses, `0.00%` clean-screen FP), CPU hot-path speedups, **17 Z3 SMT proofs**, and **29 Hypothesis property tests** are in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ---
 
@@ -129,28 +136,39 @@ Distillation ablations (`68M -> 32M -> 17M`), held-out real-desktop OCR metrics 
 
 ## Configuration & Limits
 
-| Area | Details |
+| Setting | Behavior |
 |---|---|
 | **Redacted by default** | **Secrets & credentials** (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, cards) and **personal contact & location** (emails, phones, street addresses, non-loopback IPs). |
 | **Kept visible** | Source code, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pods, commit SHAs, timestamps, and public URLs. |
-| **Config files** | [`stream_shield/settings.json`](stream_shield/settings.json) (`delay_ms`, `fps`, `hold_last_safe_ms`, `retroactive_typing`, `hover_lock`, `threshold`, `redact_home_paths`, mask RGB) + optional gitignored `blocklist.txt` *(always wins)* and `allowlist.txt` *(exact match)*. Missing configured files or weights fail closed at startup. |
-| **Known limits** | Windows 10/11 + NVIDIA GPU at `2560x1440 @ 60 FPS` (captures any OS over HDMI with no software on the streamed machine). Tuned for English desktop UIs (`>= 25` RGB contrast, `7-84 px` line height). Plain-English BIP-39 wallet seed phrases look like normal prose, so add critical strings to `blocklist.txt`. At `N=305`, `0/305` held-out misses supports a ~`1%` 95% upper bound. |
+| **Config files** | [`stream_shield/settings.json`](stream_shield/settings.json) (`delay_ms`, `fps`, `hold_last_safe_ms`, `retroactive_typing`, `hover_lock`, `threshold`, `redact_home_paths`, mask RGB) + optional gitignored `blocklist.txt` *(always wins)* and `allowlist.txt` *(exact match)*. Startup fails closed if an explicit config file or model is missing. |
+
+**Known limits:**
+- **Platform:** Runs on Windows 10/11 + NVIDIA GPU at `2560x1440 @ 60 FPS` (captures any OS over HDMI with zero software on the streamed machine).
+- **UI & contrast:** Tuned for English desktop UIs (`>= 25` RGB contrast, `7-84 px` line height).
+- **Plain-English seeds & bounds:** 12/24-word BIP-39 wallet seed phrases look like normal prose, so put critical strings in `blocklist.txt`. At `N=305`, `0/305` held-out misses supports a ~`1%` 95% upper bound.
 
 ---
 
 ## Train on Your Own Apps
 
-```bash
-# Reproduce the 68M teacher -> stream-shield-32m distillation pipeline on a Linux GPU VM:
-./train/cloud_setup.sh
+**Reproduce `stream-shield-32m`** (68M teacher -> 32M distilled FP16 ONNX on a Linux GPU VM):
 
-# Or capture and mix in your own OCR-aligned screens (with dummy secrets only):
+```bash
+./train/cloud_setup.sh
+```
+
+**Mix in your own apps & themes** (capture with fake dummy secrets only):
+
+```bash
 uv run --extra datagen python -m capture_real.run_capture --out data/real_captures
 uv run --extra datagen python -m datagen.align_captures --captures data/real_captures --models models --out data/aligned
 uv run --extra datagen python -m datagen.augment --in-jsonl data/aligned/train.jsonl --out-jsonl data/aligned/train_aug.jsonl --copies 12
 EXTRA_TRAIN=data/aligned/train_aug.jsonl ./train/cloud_setup.sh
+```
 
-# Run lint, unit tests, 17 Z3 SMT proofs, and 29 Hypothesis property tests locally:
+**Run lint, unit tests, 17 Z3 proofs, and 29 Hypothesis property tests locally:**
+
+```bash
 uv sync --python 3.12 --extra runtime-cpu --extra datagen --extra dev
 uv run ruff check stream_shield datagen capture_real train scripts bench tests && uv run pytest -q
 ```

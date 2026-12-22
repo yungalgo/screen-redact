@@ -6,7 +6,7 @@ The native OBS Studio plugin in this directory (`obs/channel.hpp`, `obs/source.c
 Public License, version 2 or (at your option) any later version (`GPL-2.0-or-later`),
 to match `libobs` / OBS Studio.
 
-Copyright (C) 2026 stream-shield contributors
+Copyright (C) 2026 Stream Shield contributors
 
 This program is free software; you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software Foundation;

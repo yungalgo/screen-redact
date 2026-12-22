@@ -7,26 +7,41 @@ base_model:
 tags:
 - privacy
 - pii-detection
+- secret-detection
+- screen-redaction
 - token-classification
 - livestreaming
 - obs
 - onnx
 - tensorrt
-- stream-shieldion
 pipeline_tag: token-classification
 ---
 
 # stream-shield-32m
 
-`stream-shield-32m` is an open-source (`Apache-2.0`) **32M-parameter 2D layout-aware token classifier** (`65.9 MB`, GeGLU-safe mixed FP16 ONNX) for real-time, on-device secret and PII redaction in `2560x1440 @ 60 FPS` coding livestreams.
+`stream-shield-32m` is an open-source (`Apache-2.0`) **32M-parameter 2D layout-aware token classifier** (`65.9 MB`, GeGLU-safe mixed FP16 ONNX) for real-time, on-device secret and PII redaction in `2560x1440 @ 60 FPS` vibecoding livestreams.
 
-Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, w, h)` on top of [`jhu-clsp/ettin-encoder-32m`](https://huggingface.co/jhu-clsp/ettin-encoder-32m), fine-tuning a 68M teacher on synthetic developer/UI layouts + NVIDIA Nemotron-PII + OCR-aligned desktop layouts, and knowledge-distilling into this 32M student.
+Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, w, h)` on top of [`jhu-clsp/ettin-encoder-32m`](https://huggingface.co/jhu-clsp/ettin-encoder-32m), fine-tuning a 68M teacher on synthetic developer UIs + NVIDIA Nemotron-PII + OCR-aligned desktop layouts, and knowledge-distilling into this 32M student.
 
-- **Open & ungated (`Apache-2.0`):** Weights, full OBS runtime (`stream-shield-obs.dll`), **VibeStreamBench**, synthetic corpus builder, real-capture aligner, and distillation trainer are public at [`github.com/yungalgo/stream-shield`](https://github.com/yungalgo/stream-shield).
+- **Open & ungated (`Apache-2.0`):** Weights, OBS runtime (`stream-shield-obs.dll`), **VibeStreamBench**, dataset builder, and distillation trainer are at [`github.com/yungalgo/stream-shield`](https://github.com/yungalgo/stream-shield).
 - **100% on-device:** Video never leaves your machine.
-- **Isolated Stage 3 latency (RTX 3090, TensorRT FP16):** `1.02 ms` (`b=1, L=256`), `1.17 ms` (`b=1, L=512`), `1.21 ms` (`b=2, L=512`), `2.32 ms` (`b=4, L=640`).
+- **Stage 3 classifier latency (RTX 3090, TensorRT FP16):** `1.02 ms` (`b=1, L=256`), `1.17 ms` (`b=1, L=512`), `1.21 ms` (`b=2, L=512`), `2.32 ms` (`b=4, L=640`).
 
-![Live before and after redaction on NVIDIA RTX 3090](docs/assets/demo-live.gif)
+![Live before and after redaction on NVIDIA RTX 3090 across real macOS OMP, Safari, and Finder](docs/assets/demo-live.gif)
+
+*Real NVIDIA RTX 3090 TensorRT FP16 output on live `2560x1440` macOS captures of OMP, Safari, and Finder (with synthetic dummy secrets).*
+
+## Files & Tensor Interface
+
+| File | Description |
+|---|---|
+| `ettin_2d.onnx` | 32M 2D BBox transformer in GeGLU-safe mixed FP16 (`65.9 MB`, dynamic batch & sequence length up to `1024`) |
+| `tokenizer.json` | Fast Hugging Face tokenizer matching `jhu-clsp/ettin-encoder-32m` |
+| `meta.json` | Recommended threshold (`0.10`), max sequence length, and export metadata |
+| `SHA256SUMS` | Integrity hashes verified automatically by Stream Shield's downloader |
+
+- **Inputs:** `input_ids` (`int64 [B, L]`), `attention_mask` (`int64 [B, L]`), `bboxes` (`int64 [B, L, 6]` normalized `0..1000` screen coordinates `(x0, y0, x1, y1, w, h)`).
+- **Output:** `logits` (`float32 [B, L]`, binary per-token logit; `sigmoid(logits) >= 0.10` = redact).
 
 ## VibeStreamBench (`2560x1440`, RTX 3090)
 
@@ -46,7 +61,7 @@ Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, 
 
 ![End-to-end 2560x1440 @ 60 FPS latency on RTX 3090](docs/assets/rtx3090-latency.png)
 
-## Architecture: What Is Stock vs. What We Trained
+## Architecture: Stock vs. Trained
 
 ![Pipeline architecture: stock PaddleOCR v5 vs trained stream-shield-32m](docs/assets/architecture.png)
 
@@ -59,15 +74,14 @@ Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, 
 
 ## Redaction Policy & Limitations
 
-- **Redacted (2 categories):** (1) secrets and credentials (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, cards) and (2) personal contact and location (emails, phone numbers, street addresses, non-loopback IPs).
-- **Kept visible:** Source code, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pod names, commit SHAs, metrics, timestamps, terminal prompts, public URLs, and normal prose.
-- **Known limits:** Tuned for English desktop UIs at `2560x1440` (other languages or themes benefit from post-training with the included dataset builder). Plain-English BIP-39 wallet seed phrases are not caught by default (use `blocklist.txt`). At `N=305`, `0/305` supports a 95% upper miss bound of ~`1%`. All secrets in our real-UI training captures were synthetic dummy values.
+- **Redacted:** (1) secrets and credentials (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, cards) and (2) personal contact and location (emails, phone numbers, street addresses, non-loopback IPs).
+- **Kept visible:** Source code, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pods, commit SHAs, metrics, timestamps, terminal prompts, public URLs, and normal prose.
+- **Limitations:** Tuned for English desktop UIs at `2560x1440` (other languages or themes benefit from post-training with the included dataset builder). Plain-English BIP-39 wallet seed phrases are not caught by default (add critical strings to `blocklist.txt`). At `N=305`, `0/305` supports a ~`1%` 95% upper miss bound. All secrets in real-UI training captures were synthetic dummy values.
 
-## Quickstart
+## Quickstart (Full OBS Runtime)
 
 ```powershell
 git clone https://github.com/yungalgo/stream-shield.git
 cd stream-shield
-# Windows one-command setup (venv + TensorRT + verified models + OBS plugin):
 .\scripts\windows\setup.ps1
 ```
