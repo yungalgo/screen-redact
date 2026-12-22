@@ -23,9 +23,9 @@
 
 ## Why I built this
 
-If you livestream coding (especially with AI agents like Claude Code or Codex), your screen is a minefield. One `cat .env`, one terminal scroll, one Stripe tab, or one clipboard popup and an API key, password, email, or home address is sitting in chat forever.
+Vibe coding on stream has been taking off (especially after the xQc stream), and more people are building live with AI agents like Claude Code and Codex. The catch is that coding live makes your screen a minefield: one `cat .env`, one terminal scroll, one billing tab, or one clipboard popup and an API key, password, email, or home address is sitting in chat forever.
 
-Existing options either leak too much (regexes and standard PII libraries miss bare passwords, DB URIs, and custom tokens), run too slowly for `1440p @ 60 FPS` (large NER models blow past a 49 ms frame budget), or keep their weights closed.
+There has not really been a good, open system built to protect against PII and secret leaks at livestream speed. Existing options either miss too much (regexes and standard PII libraries miss bare passwords, DB URIs, and custom tokens), run too slowly for `1440p @ 60 FPS` (large NER models blow past a 49 ms frame budget), or keep their weights closed.
 
 So I built `screen-redact`: an on-device redaction pipeline that sits between an HDMI capture card and OBS. It reads text with stock PaddleOCR v5, spots secrets and personal info with a small 32M-parameter 2D layout model we trained (`screen-redact-32m`), and only sends frames to OBS after they clear the gate. If anything stalls or crashes, OBS immediately drops to black via a native C++ `200 ms` watchdog.
 
