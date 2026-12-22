@@ -18,7 +18,7 @@ jobs:
       - name: Install dependencies
         run: uv sync --python 3.12 --extra runtime-cpu --extra datagen --extra dev
       - name: Lint (ruff)
-        run: uv run ruff check screen_redact datagen capture_real train scripts tests
+        run: uv run ruff check screen_redact datagen capture_real train scripts bench tests
       - name: Unit, Z3 formal proofs, and Hypothesis property tests
         run: uv run pytest -v
 
@@ -39,7 +39,7 @@ jobs:
           Copy-Item obs\LICENSE dist\screen-redact-obs\LICENSE.txt
           Compress-Archive -Path dist\screen-redact-obs\* -DestinationPath dist\screen-redact-obs-win64.zip -Force
           $hash = (Get-FileHash dist\screen-redact-obs-win64.zip -Algorithm SHA256).Hash.ToLower()
-          "$hash  screen-redact-obs-win64.zip" | Set-Content -Path dist\screen-redact-obs-win64.zip.sha256 -Encoding ASCII
+          [IO.File]::WriteAllText("$PWD\dist\screen-redact-obs-win64.zip.sha256", "$hash  screen-redact-obs-win64.zip`n")
           Get-Content dist\screen-redact-obs-win64.zip.sha256
       - uses: actions/upload-artifact@v4
         with:

@@ -59,9 +59,10 @@ screen-redact-live = "screen_redact.live:main"
 screen-redact-datagen = "datagen.synthetic_corpus:main"
 screen-redact-train = "train.train:main"
 screen-redact-export = "train.export_onnx:main"
+vibecode-bench = "bench.run:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["screen_redact", "datagen", "train", "capture_real"]
+packages = ["screen_redact", "datagen", "train", "capture_real", "bench"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

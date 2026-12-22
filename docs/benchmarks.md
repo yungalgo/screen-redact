@@ -1,0 +1,89 @@
+# Benchmarks & Formal Verification
+
+All runtime latency numbers below were measured on **Windows 11 + NVIDIA GeForce RTX 3090** (`TensorRT 10` FP16 engines, boost clocks locked to `1725 MHz / 9501 MHz` via `scripts/windows/install-gpu-boost.ps1`) at native **`2560×1440`**.
+
+---
+
+## 1. End-to-End `2560×1440 @ 60 FPS` Latency (RTX 3090)
+
+Full per-frame runtime including frame dedup (`frames_within_tol`), PaddleOCR v5 dirty-tile detection, cached CTC recognition, `screen-redact-32m` 2D batched classification, deterministic floor, temporal ledger, hover lock, and 1440p mask painting across dense 2-pane developer layouts (`~82–92` OCR lines/frame):
+
+| `2560×1440` Scenario | End-to-End `p50` | End-to-End `p95` | `max` | `det / rec / cls` `p50` | Avg Dirty Tiles |
+|---|---:|---:|---:|---|---:|
+| **Static frame** (dedup hit + mask paint) | **`1.72 ms`** | **`3.46 ms`** | `3.67 ms` | `0.0 / 0.0 / 0.0 ms` | `0.0` |
+| **1-tile UI animation** (dictation waveform, no text change) | **`10.06 ms`** | **`17.04 ms`** | `19.44 ms` | `3.9 / 0.1 / 0.6 ms` | `1.0` |
+| **Live typing a secret** (1 char/frame, caught `true`) | **`17.02 ms`** | **`20.26 ms`** | `21.07 ms` | `4.2 / 2.0 / 3.0 ms` | `1.1` |
+| **Fast vertical scroll** (1 full pane scrolling every frame) | **`25.73 ms`** | **`37.06 ms`** | `38.52 ms` | `7.8 / 7.4 / 2.7 ms` | `7.5` |
+| **Cold full-screen window switch** (brand-new 2-pane layout, caches bypassed) | **`28.74 ms`** | **`35.51 ms`** | `44.28 ms` | `7.4 / 9.4 / 4.0 ms` | `15.0` |
+
+**10-Second Live 60 FPS `Gate` Simulation (`delay_ms=49`, `hold_last_safe_ms=500`):**
+- Mixed 600-frame timeline (static → waveform animation → live secret typing → fast scroll → abrupt full-screen switch):
+- **`600 / 600` frames `checked` (`0` blackouts, `59.8 FPS` effective)**
+- Newly analyzed frames (`231` frames): **`9.76 ms` `p50`**, **`30.49 ms` `p95`**, **`48.06 ms` `max`** (100% under the `49 ms` fail-closed deadline).
+
+---
+
+## 2. VibecodeBench (`2560×1440` Head-to-Head vs. Open-Source Baselines)
+
+Evaluated on **VibecodeBench v1.0** (`8` deterministic `2560×1440` streaming clips, `220` frames, `726` secret instances across `48` unique secrets, 100% synthetic and strictly disjoint from training identities, `manifest_sha256: 882819028634`, GPU: `RTX 3090` @ `1710 MHz / 9501 MHz`).
+
+All 5 systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup (`frames_within_tol`), spatial pane splitter, and pane-level text cache. Policy-matched entities/labels were used for Presidio and GLiNER-PII (excluding generic person names and dates so baselines are not unfairly penalized). Both GLiNER models ran in CUDA FP16 (`torch.autocast`) on the RTX 3090.
+
+| System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss *(Clean Clips)* | Clean Area Masked | Secret Flickers | E2E `p50` | E2E `p95` | E2E `max` | `<= 49 ms` Pass |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`98.21%`** *(713/726)* | **`1.79%`** | `1.845%` | `0.625%` | **`12`** | **`14.25 ms`** | **`43.60 ms`** | `82.15 ms` | **`97.7%`** |
+| **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `83.47%` *(606/726)* | `16.53%` | `0.727%` | `0.374%` | `35` | `65.46 ms` | `153.87 ms` | `187.00 ms` | `46.8%` |
+| **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `56.89%` *(413/726)* | `43.11%` | `0.455%` | `0.077%` | `42` | `41.29 ms` | `103.65 ms` | `141.38 ms` | `67.3%` |
+| **Regex Floor Only** *(no ML classifier)* | `54.55%` *(396/726)* | `45.45%` | `0.000%` | `0.000%` | `18` | `9.03 ms` | `34.81 ms` | `72.02 ms` | `99.1%` |
+| **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `31.68%` *(230/726)* | `68.32%` | `1.682%` | `0.218%` | `20` | `32.35 ms` | `79.57 ms` | `164.80 ms` | `72.3%` |
+
+- **Zero-leak clips for `screen-redact`:** `0` leaks and `0` flickers across `1_agent_env_leak` (`100/100`), `3_clipboard_popup_hover` (`180/180`), `4_live_typing_secret` (`16/16`), `5_json_logs_auth` (`100/100`), and `8_window_switch_storm` (`145/145`). All `13` misses occurred on `2_cloud_dashboard_scroll` where fast scrolling across 4×4 tile seams caused partial (`~69–73%`) ink coverage below the strict `85%` threshold.
+- **Reproduce:** See [`bench/README.md`](../bench/README.md) (`vibecode-bench --adapters screen-redact regex-floor presidio gliner-pii --device cuda`).
+
+---
+
+## 3. Held-Out Real-Desktop OCR Test Split (305 PII Spans) & Distillation Ablation
+
+Evaluated on our untouched real-desktop OCR test split (`305` ground-truth PII spans across terminal/CLI agents, Safari, Finder, and Maccy) and a 500-screen synthetic + Nemotron-PII hard-negative split (`1,095` spans):
+
+| Model | ONNX Size | Dynamic Batch | Classifier Missed (Real Test) | Partial Span Err | Clean-Line FP | Clean-Screen FP | L4 CUDA `b=1, L=512` | L4 CUDA `b=4, L=640` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Teacher `68M FP32` (`thr=0.15`) | `279.8 MB` | No (`b=1`) | `0/305` (`0.00%`) | `1.97%` | `0.40%` | `1.85%` | `6.80 ms` | `37.55 ms` *(4× seq)* |
+| Teacher `68M FP16` (`thr=0.15`) | `139.3 MB` | Yes (`b=1..16`) | `0/305` (`0.00%`) | `0.98%` | `0.32%` | `3.70%` | `6.76 ms` | `44.85 ms` |
+| **`screen-redact-32m` (`thr=0.10`)** | **`65.9 MB`** | **Yes (`b=1..16`)** | **`0/305` (`0.00%`)** | **`0.98%`** | **`0.22%`** | **`0.00%`** | **`2.61 ms`** | **`16.22 ms`** |
+| Fast `17M KD FP16` (`thr=0.10`) | `35.3 MB` | Yes (`b=1..16`) | `0/305` (`0.00%`) | `1.31%` | `0.25%` | `1.85%` | `1.74 ms` | `6.41 ms` |
+
+*Note on statistical bounds:* At `N=305`, `0/305` classifier misses supports a 95% upper confidence miss bound of ~`1%` on similar screens. Pair with `blocklist.txt` for mission-critical literals.
+
+**Stage 3 Isolated Microbenchmark (`screen-redact-32m` only, RTX 3090 TensorRT FP16, all logits verified finite):**
+- `b=1, L=256`: **`1.02 ms`** | `b=1, L=512`: **`1.17 ms`** | `b=2, L=512`: **`1.21 ms`** | `b=4, L=640`: **`2.32 ms`**
+
+---
+
+## 4. CPU Hot-Path Speedups & Formal Verification (Z3 + Hypothesis)
+
+Every safety-critical CPU stage has been profiled, formally proven in **Z3 SMT** ([`tests/test_formal_invariants.py`](../tests/test_formal_invariants.py)), and fuzz-tested with **Hypothesis** ([`tests/test_bug_properties.py`](../tests/test_bug_properties.py)):
+
+| CPU Stage (1440p / 168 dense lines) | Before | After | Speedup | Technique |
+|---|---:|---:|---:|---|
+| Clean-frame paint (`paint_array`) | `172.9 µs` | **`0.4 µs`** | **`432×`** | Zero-copy read-only `ndarray` passthrough |
+| Scroll frame diff (`frames_within_tol`) | `201.2 µs` | **`1.1 µs`** | **`183×`** | Contiguous-row coarse probe (Z3-proven 0% FP/FN) |
+| Temporal ledger resolve (`60` confirmed / `80` retro) | `5,843.3 µs` | **`56.0 µs`** | **`104×`** | Cached Aho-Corasick automaton + 32 px Y-band retro index |
+| Sliding window packer (`build_padded_windows`) | `911.8 µs` | **`30.9 µs`** | **`30×`** | Contiguous NumPy-backed `EncodedScreen` slices |
+| Spatial pane splitter (`split_spatial_panes`) | `109.3 µs` | **`18.3 µs`** | **`6.0×`** | `O(N)` running accumulator |
+| Neighbor-clamped mask builder (`spans_to_masks`) | `593.1 µs` | **`122.1 µs`** | **`4.9×`** | Sorted clean-neighbor `bisect_left` window |
+
+- **16 Z3 SMT proofs (`UNSAT` in CI):** Gate hold horizon, blackout non-resurrection, fail-closed status whitelist & release-clock causality, allowlist/blocklist security lattice, neighbor-clamp minimum preserved height `>= min(src.h, 8)`, `Region.expand` & `span_to_box` bounds, fixpoint idempotent box merging, non-shrinking box stabilization, zero ghost-trail bridging, CTC monotonic X-bounds, sliding-window zero-gap coverage, XY-cut partition bijection, 8-step BMC of the 4-slot shared-memory ring buffer + C++ reader guard, IEEE-754 `Float16` sentinel finiteness, and `frames_within_tol` exact equivalence.
+- **27 Hypothesis property-based regression tests:** Covering historical bugs, all 7 Z3 counterexamples, and security/privacy audit regressions.
+
+---
+
+## 5. Third-Party Zero-Shot Reference: `StreamBench 1.1`
+
+Evaluated completely **zero-shot** (never trained on StreamBench, pixel-art games, QR codes, Russian Cyrillic UIs, or outdoor video):
+
+| StreamBench 1.1 Suite | `screen-redact` Result (Zero-Shot) | Notes |
+|---|---:|---|
+| **`Clean` (Full 100-session archive, `3.4M` word-frames)** | **`1.030%` word loss (50 English sessions)** / `5.340%` all 100 | `0.129%` screen area masked on English sessions (`0.000%` on all 5 EN terminals & teamchat). The other 50 sessions are Russian Cyrillic, which our English-only stock `en_PP-OCRv5_rec_mobile` fails closed on (`9.762%`). |
+| **`Classic` (`--quick` `public-0372`, 720p game + popups)** | **`59.91 / 100`** (`92.9%` text visible, `96.9%` game visible) | `0%` leaked on `apikey`, `address`, `iban`, `pin`, `totp`, `wifi`, `streamkey`, `code`, `balance`. Misses mainly out-of-policy QR codes, person names, and Meet links. *(Per StreamBench rules, `--quick` is not comparable to the full 230-clip held-out archive.)* |
+| **`Street` (`--quick` `irl-public-0011`, outdoor camera)** | **`0.00 / 100`** | Expected out-of-domain: desktop UI redactor, not an IRL outdoor street-sign / license-plate detector. |
