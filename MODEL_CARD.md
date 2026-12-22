@@ -25,12 +25,12 @@ Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, 
 - **Open-source & ungated (`Apache-2.0`):** Weights, full OBS runtime (`screen-redact-obs.dll`), **VibecodeBench**, synthetic corpus builder, real-capture aligner, and distillation trainer are public at [`github.com/yungalgo/screen-redact`](https://github.com/yungalgo/screen-redact).
 - **100% on-device:** Video never leaves your machine.
 - **Full End-to-End `2560×1440 @ 60 FPS` Pipeline Latency (RTX 3090, TensorRT FP16, boost clocks locked):**
-  - Static frame (dedup + paint): **`1.72 ms` p50** / `3.46 ms` p95
-  - 1-tile UI animation: **`10.06 ms` p50** / `17.04 ms` p95
-  - Live typing a secret: **`17.02 ms` p50** / `20.26 ms` p95
-  - Fast vertical scroll (1 pane): **`25.73 ms` p50** / `37.06 ms` p95
-  - Cold full-screen window switch (16 tiles): **`28.74 ms` p50** / `35.51 ms` p95 (`max 44.28 ms`)
-  - 10s live 60 FPS `Gate` (`delay_ms=49`): **`600/600` checked (`0` blackouts)**, **`9.76 ms` p50 / `30.49 ms` p95**
+  - Static frame (dedup + paint): **`1.70 ms` p50** / `3.57 ms` p95
+  - 1-tile UI animation: **`10.06 ms` p50** / `16.05 ms` p95
+  - Live typing a secret: **`17.84 ms` p50** / `18.85 ms` p95
+  - Fast vertical scroll (1 pane, crisp `1920×1088` det): **`29.09 ms` p50** / `36.83 ms` p95
+  - Cold full-screen window switch (16 tiles): **`30.65 ms` p50** / `34.67 ms` p95 (`max 43.40 ms`)
+  - 10s live 60 FPS `Gate` (`delay_ms=49`): **`600/600` checked (`0` blackouts)**, **`10.09 ms` p50 / `31.53 ms` p95 / `41.52 ms` max**
 - **Isolated Stage 3 (`screen-redact-32m` only, RTX 3090 TRT FP16):** `1.02 ms` (`b=1, L=256`), `1.17 ms` (`b=1, L=512`), `1.21 ms` (`b=2, L=512`), `2.32 ms` (`b=4, L=640`).
 
 ## What Is Stock vs. What We Trained
@@ -47,11 +47,12 @@ Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, 
 
 | System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss | Secret Flickers | E2E `p50` | E2E `p95` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`98.21%`** *(713/726)* | **`1.79%`** | `1.845%` | **`12`** | **`14.25 ms`** | **`43.60 ms`** | **`97.7%`** |
-| **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `83.47%` *(606/726)* | `16.53%` | `0.727%` | `35` | `65.46 ms` | `153.87 ms` | `46.8%` |
-| **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `56.89%` *(413/726)* | `43.11%` | `0.455%` | `42` | `41.29 ms` | `103.65 ms` | `67.3%` |
-| **Regex Floor Only** *(no ML)* | `54.55%` *(396/726)* | `45.45%` | `0.000%` | `18` | `9.03 ms` | `34.81 ms` | `99.1%` |
-| **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `31.68%` *(230/726)* | `68.32%` | `1.682%` | `20` | `32.35 ms` | `79.57 ms` | `72.3%` |
+| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
+| **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `88.98%` *(646/726)* | `11.02%` | `0.818%` | `0` | `64.98 ms` | `124.69 ms` | `47.7%` |
+| **GLiNER2** (`fastino/gliner2-base-v1`, CUDA FP16) | `75.07%` *(545/726)* | `24.93%` | `5.136%` | `1` | `38.62 ms` | `72.56 ms` | `69.5%` |
+| **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `8` | `40.68 ms` | `84.35 ms` | `69.1%` |
+| **Regex Floor Only** *(no ML)* | `57.30%` *(416/726)* | `42.70%` | `0.000%` | `0` | `8.54 ms` | `27.82 ms` | `100.0%` |
+| **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0` | `31.71 ms` | `64.99 ms` | `85.9%` |
 
 ### Held-Out Real-Desktop OCR Split (305 Spans)
 

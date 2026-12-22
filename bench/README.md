@@ -31,11 +31,12 @@ Streaming AI-assisted coding (`Claude Code`, `Codex`, terminals, `.env` files, S
 
 | System *(shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss | Secret Flickers | E2E `p50` | E2E `p95` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`98.21%`** *(713/726)* | **`1.79%`** | `1.845%` | **`12`** | **`14.25 ms`** | **`43.60 ms`** | **`97.7%`** |
-| **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `83.47%` *(606/726)* | `16.53%` | `0.727%` | `35` | `65.46 ms` | `153.87 ms` | `46.8%` |
-| **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `56.89%` *(413/726)* | `43.11%` | `0.455%` | `42` | `41.29 ms` | `103.65 ms` | `67.3%` |
-| **Regex Floor Only** *(no ML)* | `54.55%` *(396/726)* | `45.45%` | `0.000%` | `18` | `9.03 ms` | `34.81 ms` | `99.1%` |
-| **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `31.68%` *(230/726)* | `68.32%` | `1.682%` | `20` | `32.35 ms` | `79.57 ms` | `72.3%` |
+| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | **`99.1%`** |
+| **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `88.98%` *(646/726)* | `11.02%` | `0.818%` | `0` | `64.98 ms` | `124.69 ms` | `47.7%` |
+| **GLiNER2** (`fastino/gliner2-base-v1`, CUDA FP16) | `75.07%` *(545/726)* | `24.93%` | `5.136%` | `1` | `38.62 ms` | `72.56 ms` | `69.5%` |
+| **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `8` | `40.68 ms` | `84.35 ms` | `69.1%` |
+| **Regex Floor Only** *(no ML)* | `57.30%` *(416/726)* | `42.70%` | `0.000%` | `0` | `8.54 ms` | `27.82 ms` | `100.0%` |
+| **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0` | `31.71 ms` | `64.99 ms` | `85.9%` |
 
 ## Running VibecodeBench
 
@@ -43,10 +44,10 @@ Streaming AI-assisted coding (`Claude Code`, `Codex`, terminals, `.env` files, S
 # Built-in adapters (zero extra deps beyond screen-redact runtime):
 uv run python -m bench.run --adapters screen-redact regex-floor --device cuda --out vibecode_results.json
 
-# Head-to-head with open-source Microsoft Presidio & GLiNER-PII:
+# Head-to-head with open-source Microsoft Presidio, GLiNER-PII, and GLiNER2:
 # (Install optional baseline packages into a separate bench env:
-#  pip install presidio-analyzer spacy gliner && python -m spacy download en_core_web_sm)
-python -m bench.run --adapters screen-redact regex-floor presidio gliner-pii --device cuda --out vibecode_results.json
+#  pip install presidio-analyzer spacy gliner gliner2 && python -m spacy download en_core_web_sm)
+python -m bench.run --adapters screen-redact regex-floor presidio gliner-pii gliner2 --device cuda --out vibecode_results.json
 ```
 
 ## Plugging In Any Other Redactor

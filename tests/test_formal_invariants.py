@@ -533,3 +533,42 @@ def test_inv16_frames_within_tol_exact_equivalence():
     s = z3.Solver()
     s.add(tol >= 0, *[d >= 0 for d in diffs], fast_result != full_ok)
     assert s.check() == z3.unsat
+
+
+# ---------------------------------------------------------------------------
+# INV-17: det.py 4x4 disjoint-cell ownership partition & zero-ghost eviction
+# ---------------------------------------------------------------------------
+def test_inv17_detector_disjoint_cell_partition_and_zero_ghost_eviction():
+    from screen_redact.det import _CELLS_1440P, _TILES_1440P, _intersects_cell
+    from screen_redact.types import Region
+
+    # 1. Z3 proof: every pixel (px, py) in [0, 2560) x [0, 1440) belongs to EXACTLY ONE cell,
+    #    and every cell is strictly contained inside its corresponding detection tile window.
+    px, py = z3.Ints("px py")
+    in_cells = [
+        z3.And(px >= cx, px < cx + cw, py >= cy, py < cy + ch)
+        for cx, cy, cw, ch in _CELLS_1440P
+    ]
+    count = z3.Sum(*[z3.If(c, 1, 0) for c in in_cells])
+    s = z3.Solver()
+    s.add(px >= 0, px < 2560, py >= 0, py < 1440, count != 1)
+    assert s.check() == z3.unsat
+
+    for (tx, ty, tw, th), (cx, cy, cw, ch) in zip(_TILES_1440P, _CELLS_1440P, strict=True):
+        assert tx <= cx and cx + cw <= tx + tw
+        assert ty <= cy and cy + ch <= ty + th
+
+    # 2. Z3 proof: any box strictly inside the right half (x >= 1280) NEVER intersects left-pane
+    #    col-1 cell [640, 1280) — eliminating the scrolling ghost-box collision bug.
+    bx, by, bw, bh = z3.Ints("bx by bw bh")
+    s2 = z3.Solver()
+    col1_x, col1_y, col1_w, col1_h = _CELLS_1440P[1]  # (640, 0, 640, 360)
+    intersects_col1 = z3.And(bx + bw > col1_x, bx < col1_x + col1_w, by + bh > col1_y, by < col1_y + col1_h)
+    s2.add(bx >= 1280, bw >= 1, bh >= 1, intersects_col1)
+    assert s2.check() == z3.unsat
+
+    # 3. Live check on exact reproduction coordinates (right-pane line at x=1308, w=722)
+    r_right = Region(1308, 63, 722, 24)
+    assert not _intersects_cell(r_right, _CELLS_1440P[1])
+    assert _intersects_cell(r_right, _CELLS_1440P[2])
+    assert _intersects_cell(r_right, _CELLS_1440P[3])

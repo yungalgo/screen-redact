@@ -17,12 +17,22 @@ DET_SHA256 = "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae"
 _TILE_W, _TILE_H = 704, 416
 _FULL_W, _FULL_H = 1600, 928
 _TRT_FULL_W, _TRT_FULL_H = 1920, 1088
-_MOTION_W, _MOTION_H = 1280, 736
 _BANDS_1440P = ((0, 416), (320, 736), (672, 1088), (1024, 1440))
 _COLS_1440P = (0, 608, 1216, 1856)
 _TILES_1440P = tuple((tx, ty, _TILE_W, _TILE_H) for ty, _ in _BANDS_1440P for tx in _COLS_1440P)
+# Exact disjoint 4x4 ownership partition of 2560x1440 (each 640x360 cell lies strictly inside its 704x416 tile).
+_CELLS_1440P = tuple((ci * 640, bi * 360, 640, 360) for bi in range(4) for ci in range(4))
 _DIL_K = np.ones((2, 2), np.uint8)
 _DIL_H = np.ones((1, 2), np.uint8)
+
+
+def _intersects_cell(b: Region, cell: tuple[int, int, int, int]) -> bool:
+    cx, cy, cw, ch = cell
+    return b.right > cx and b.x < cx + cw and b.bottom > cy and b.y < cy + ch
+
+
+def _intersects_any_cell(b: Region, cells: list[tuple[int, int, int, int]]) -> bool:
+    return any(_intersects_cell(b, c) for c in cells)
 
 
 def merge_overlapping_regions(boxes: list[Region]) -> list[Region]:
@@ -88,9 +98,9 @@ class Detector:
                 self._trt_out = self._trt_sess.get_outputs()[0].name
 
         self._tile_buf = np.empty((4, _TILE_H, _TILE_W, 3), dtype=np.uint8)
+        self._full_buf = np.empty((1, _TRT_FULL_H, _TRT_FULL_W, 3), dtype=np.uint8)
         self._cur_half, self._prev_half = np.empty((720, 1280, 3), np.uint8), np.empty((720, 1280, 3), np.uint8)
         self._diff_half, self._mask_half = np.empty((720, 1280, 3), np.uint8), np.empty((720, 1280, 3), np.uint8)
-        self._motion_buf = np.zeros((_MOTION_H, _MOTION_W, 3), dtype=np.uint8)
         self.input_name = self.any_session.get_inputs()[0].name
         self.thresh, self.box_thresh, self.unclip_ratio, self.noise_tol = thresh, box_thresh, unclip_ratio, noise_tol
         self.reset()
@@ -99,7 +109,7 @@ class Detector:
         self._has_prev_half = False
         self._tile_boxes: dict[int, list[Region]] = {}
         self._lowres_tiles: set[int] = set()
-        self._full_motion_streak = self.tiles_run = self.tiles_skipped = self.last_dirty_tiles = 0
+        self.tiles_run = self.tiles_skipped = self.last_dirty_tiles = 0
         self.last_dirty_rects: list[Region] = []
 
     def _run_trt(self, u8: np.ndarray) -> np.ndarray:
@@ -110,11 +120,11 @@ class Detector:
 
     def prime(self):
         if self._trt_sess is not None:
-            for sh in ((1, _TILE_H, _TILE_W, 3), (4, _TILE_H, _TILE_W, 3), (1, _MOTION_H, _MOTION_W, 3), (1, _TRT_FULL_H, _TRT_FULL_W, 3)):
+            for sh in ((1, _TILE_H, _TILE_W, 3), (4, _TILE_H, _TILE_W, 3), (1, _TRT_FULL_H, _TRT_FULL_W, 3)):
                 self._run_trt(np.zeros(sh, np.uint8))
             z = np.zeros((1440, 2560, 3), np.uint8)
-            cv2.resize(z, (1280, 720), dst=self._cur_half, interpolation=cv2.INTER_AREA)
-            cv2.resize(z, (_TRT_FULL_W, _TRT_FULL_H), interpolation=cv2.INTER_LINEAR)
+            cv2.resize(z, (1280, 720), dst=self._cur_half, interpolation=cv2.INTER_LINEAR)
+            cv2.resize(z, (_TRT_FULL_W, _TRT_FULL_H), dst=self._full_buf[0], interpolation=cv2.INTER_LINEAR)
             for b in (self._prev_half, self._diff_half, self._mask_half):
                 b.fill(0)
         else:
@@ -153,7 +163,10 @@ class Detector:
 
     def _commit_tile(self, idx: int, prob_map: np.ndarray) -> None:
         tx, ty, tw, th = _TILES_1440P[idx]
-        self._tile_boxes[idx] = self._postprocess(prob_map, tw, th, ox=tx, oy=ty)
+        cell = _CELLS_1440P[idx]
+        # Ownership invariant: only retain detections intersecting this tile's disjoint 640x360 cell
+        # so margin slivers from neighboring panes can never leave stale ghost boxes behind.
+        self._tile_boxes[idx] = [b for b in self._postprocess(prob_map, tw, th, ox=tx, oy=ty) if _intersects_cell(b, cell)]
         self._lowres_tiles.discard(idx)
         self._prev_half[ty // 2 : (ty + th) // 2, tx // 2 : (tx + tw) // 2] = self._cur_half[ty // 2 : (ty + th) // 2, tx // 2 : (tx + tw) // 2]
 
@@ -182,7 +195,7 @@ class Detector:
             out = self.any_session.run(None, {self.input_name: self._blob(bgr)})[0]
             return sorted(self._postprocess(out[0, 0], w, h, min_h=6), key=lambda p: (p.y, p.x))
 
-        cv2.resize(bgr, (1280, 720), dst=self._cur_half, interpolation=cv2.INTER_AREA)
+        cv2.resize(bgr, (1280, 720), dst=self._cur_half, interpolation=cv2.INTER_LINEAR)
         dirty: list[int] = list(range(len(_TILES_1440P))) if not self._has_prev_half else []
         if self._has_prev_half:
             cv2.absdiff(self._cur_half, self._prev_half, dst=self._diff_half)
@@ -198,14 +211,12 @@ class Detector:
 
         if len(dirty) >= 5:
             self.tiles_run += len(dirty)
-            self._full_motion_streak += 1
             if self._trt_sess is not None:
-                if self._full_motion_streak > 4:
-                    self._motion_buf[:720] = self._cur_half
-                    out, fw, fh = self._run_trt(self._motion_buf[None]), 1280, 720
-                else:
-                    fw, fh = _TRT_FULL_W, _TRT_FULL_H
-                    out = self._run_trt(cv2.resize(bgr, (fw, fh), interpolation=cv2.INTER_LINEAR)[None])
+                # Keep crisp 1920x1088 (75% native) during continuous scrolling instead of dropping
+                # to half-res 1280x720, preventing adjacent-line vertical merges on 1440p UIs.
+                fw, fh = _TRT_FULL_W, _TRT_FULL_H
+                cv2.resize(bgr, (fw, fh), dst=self._full_buf[0], interpolation=cv2.INTER_LINEAR)
+                out = self._run_trt(self._full_buf)
             else:
                 fw, fh = _FULL_W, _FULL_H
                 out = self.any_session.run(None, {self.input_name: self._blob(cv2.resize(bgr, (fw, fh), interpolation=cv2.INTER_LINEAR))})[0]
@@ -218,21 +229,41 @@ class Detector:
                 and (x1 := max((x0 := max(0, min(w - 4, int(b.x * sx)))) + 4, min(w, int(np.ceil(b.right * sx))))) > x0
             ])
             self._prev_half, self._cur_half, self._has_prev_half = self._cur_half, self._prev_half, True
+            dirty_set = set(dirty)
+            dirty_cells = [_CELLS_1440P[i] for i in dirty]
             for idx in dirty:
-                tx, ty, tw, th = _TILES_1440P[idx]
-                self._tile_boxes[idx] = [b for b in full_boxes if b.right > tx and b.x < tx + tw and b.bottom > ty and b.y < ty + th]
+                cell = _CELLS_1440P[idx]
+                self._tile_boxes[idx] = [b for b in full_boxes if _intersects_cell(b, cell)]
                 self._lowres_tiles.add(idx)
+            # Evict any stale cross-boundary box from clean tiles that extends into a dirty cell,
+            # replacing it cleanly with any fresh cross-boundary box from full_boxes.
+            if len(dirty) < len(_TILES_1440P):
+                for j in range(len(_TILES_1440P)):
+                    if j in dirty_set:
+                        continue
+                    cell_j = _CELLS_1440P[j]
+                    kept = [b for b in self._tile_boxes.get(j, ()) if not _intersects_any_cell(b, dirty_cells)]
+                    fresh_cross = [b for b in full_boxes if _intersects_cell(b, cell_j) and _intersects_any_cell(b, dirty_cells)]
+                    self._tile_boxes[j] = kept + fresh_cross
             return full_boxes if len(dirty) == len(_TILES_1440P) else merge_overlapping_regions([b for i in range(len(_TILES_1440P)) for b in self._tile_boxes.get(i, ())])
 
-        self._full_motion_streak = 0
         if not self._has_prev_half:
             self._prev_half[:], self._has_prev_half = self._cur_half, True
         run_idx = list(dirty)
+        # If a clean tile holds a cached box spanning into a dirty cell, include that tile in the
+        # native refresh batch so cross-seam typing/edits never leave a stale half-line behind.
+        if run_idx:
+            run_set = set(run_idx)
+            run_cells = [_CELLS_1440P[i] for i in run_idx]
+            for j in range(len(_TILES_1440P)):
+                if j not in run_set and any(_intersects_any_cell(b, run_cells) for b in self._tile_boxes.get(j, ())):
+                    run_idx.append(j)
+                    run_set.add(j)
         if self._trt_sess is not None and self._lowres_tiles and len(run_idx) <= 1:
             extra = [idx for idx in sorted(self._lowres_tiles) if idx not in set(run_idx)][: min(2, 3 - len(run_idx))]
             if extra:
                 run_idx.extend(extra)
-                self.last_dirty_rects = [Region(*_TILES_1440P[i]) for i in run_idx]
         if run_idx:
+            self.last_dirty_rects = [Region(*_TILES_1440P[i]) for i in run_idx]
             self._detect_tiles(bgr, run_idx)
         return merge_overlapping_regions([b for i in range(len(_TILES_1440P)) for b in self._tile_boxes.get(i, ())])

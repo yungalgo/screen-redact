@@ -226,6 +226,15 @@ class Recognizer:
                 size = next((v for v in self.widths if v * 1.22 >= 48.0 * rect.w / max(1, rect.h)), self.widths[-1])
                 pending[size].append((region, rect, sig_key, crop))
 
+        # Coalesce tiny buckets (<= 4 crops) into the next wider non-empty bucket to avoid
+        # redundant GPU launch/sync overhead while preserving exact per-crop scaled widths.
+        if self._is_trt and len(pending) > 1:
+            active_sizes = sorted(pending)
+            for idx_s in range(len(active_sizes) - 1):
+                s_lo, s_hi = active_sizes[idx_s], active_sizes[idx_s + 1]
+                if len(pending[s_lo]) <= 4 and len(pending[s_lo]) + len(pending[s_hi]) <= self.rows:
+                    pending[s_hi].extend(pending.pop(s_lo))
+
         for size, items in pending.items():
             for n in range(0, len(items), self.rows):
                 block = items[n : n + self.rows]

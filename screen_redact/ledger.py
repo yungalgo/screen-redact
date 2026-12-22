@@ -58,6 +58,9 @@ class FrameAnalysis:
     hover_locked_boxes: tuple[Box, ...] = ()
     crop_hints: tuple[tuple[Box, object], ...] = ()
     hover_epoch: int = 0
+    ledger_version: int = -1
+    pre_resolved_spans: tuple[TextSpan, ...] | None = None
+    pre_masks: Masks | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,7 +91,7 @@ class SessionLedger:
         self._confirmed_frame_boxes: deque[tuple[int, tuple[Box, ...]]] = deque(maxlen=160)
         self._last_released_boxes: tuple[Box, ...] = ()
         self._ac_dirty = self._retro_dirty = False
-        self._retro_max_seq = self._latest_seq = 0
+        self._retro_max_seq = self._latest_seq = self._version = 0
 
     def reset(self):
         with self._lock:
@@ -96,7 +99,12 @@ class SessionLedger:
                 coll.clear()
             self._last_released_boxes = ()
             self._ac_dirty = self._retro_dirty = False
-            self._retro_max_seq = self._latest_seq = 0
+            self._retro_max_seq = self._latest_seq = self._version = 0
+
+    @property
+    def version(self) -> int:
+        with self._lock:
+            return self._version
 
     @property
     def confirmed_count(self) -> int:
@@ -191,6 +199,7 @@ class SessionLedger:
                         self._add_confirmed_locked(raw, ln, sbox, seq, allow_global_ledger=(sp.score >= 0.45))
                         fboxes.append(sbox)
             self._confirmed_frame_boxes.append((seq, merge_nearby_boxes(fboxes) if fboxes else ()))
+            self._version += 1
             if len(self._soft_hits) > 4096:
                 cutoff = seq - self.lookahead_window_frames
                 self._soft_hits = {k: kept for k, v in self._soft_hits.items() if (kept := {s for s in v if s >= cutoff})}
@@ -329,8 +338,16 @@ class SessionLedger:
 
 
 def resolve_analysis_to_boxes(ledger: SessionLedger, analysis: FrameAnalysis, spans_to_masks_fn) -> tuple[Masks, list[TextSpan]]:
-    spans = ledger.resolve(analysis)
-    masks = spans_to_masks_fn(analysis.ordered, spans, analysis.width, analysis.height)
+    if (
+        analysis.pre_masks is not None
+        and analysis.pre_resolved_spans is not None
+        and analysis.ledger_version == ledger.version
+    ):
+        spans = list(analysis.pre_resolved_spans)
+        masks = analysis.pre_masks
+    else:
+        spans = ledger.resolve(analysis)
+        masks = spans_to_masks_fn(analysis.ordered, spans, analysis.width, analysis.height)
     boxes = masks.boxes
     if analysis.hover_locked_boxes:
         extra = [

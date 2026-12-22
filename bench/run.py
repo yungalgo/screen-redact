@@ -89,6 +89,7 @@ def main() -> None:
     p.add_argument("--model-dir", type=Path, default=Path(os.environ.get("SCREEN_REDACT_MODEL_DIR", "models")))
     p.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     p.add_argument("--gliner-model", default="urchade/gliner_multi_pii-v1")
+    p.add_argument("--gliner2-model", default="fastino/gliner2-base-v1")
     p.add_argument("--deadline-ms", type=float, default=DEADLINE_MS)
     p.add_argument("--out", type=Path, default=None, help="Optional JSON report path")
     args = p.parse_args()
@@ -106,7 +107,7 @@ def main() -> None:
         gpu = _gpu_info() if args.device == "cuda" else "cpu"
         for name in args.adapters:
             print(f"\n==> Evaluating adapter: {name} ({args.device})...", flush=True)
-            adapter = create_adapter(name, args.model_dir, device=args.device, gliner_model=args.gliner_model)
+            adapter = create_adapter(name, args.model_dir, device=args.device, gliner_model=args.gliner_model, gliner2_model=args.gliner2_model)
             try:
                 rep = evaluate_adapter(adapter, clips, deadline_ms=args.deadline_ms)
                 reports.append(rep)

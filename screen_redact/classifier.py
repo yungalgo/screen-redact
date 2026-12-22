@@ -37,8 +37,12 @@ _DEV_PORT_RE = re.compile(r"^port\s+\d{2,5}$", re.IGNORECASE)
 _SHELL_PROMPT_RE = re.compile(r"^[a-z][a-z0-9._-]{1,24}@[a-z][a-z0-9-]{1,31}(?:(?:\s+|:)[~/][^\s$]*\s*[$%#]?|\s*[$%#])$")
 _PUBLIC_URL_RE = re.compile(r"^(?:https?://)?(?:github\.com|gitlab\.com|huggingface\.co|pypi\.org|npmjs\.com)/[^\s@]+$", re.IGNORECASE)
 _SAFE_INT_ENV_RE = re.compile(r"^(?!.*(?:PIN|CVV|CVC|OTP|CODE|PASS|AUTH|SECRET|TOKEN|KEY))[A-Z][A-Z0-9_]{2,}=\d{1,4}$")
+_LOOPBACK_IPV4_RE = re.compile(r"^(?:127(?:\.\d{1,3}){3}|0\.0\.0\.0|255\.255\.255\.255)$")
+_K8S_POD_RE = re.compile(r"^(?:[a-z][a-z0-9-]{1,24}\s+)?[a-z][a-z0-9-]{1,40}-[0-9a-f]{8,10}-[a-z0-9]{5}$")
+_HEX_COMMIT_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+_COMMIT_CTX_RE = re.compile(r"(?<![A-Za-z])(?:commit|sha[-_]?1|sha[-_]?256|checksum|digest|git)(?![A-Za-z])", re.IGNORECASE)
 _PASCAL_RE = re.compile(r"^(?:[a-z]{2,})?(?:[A-Z][a-z]{1,}){3,}$")
-_SECRET_CTX_RE = re.compile(r"\b(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|auth|cred(?:ential)?s?|private[_-]?key)\b", re.IGNORECASE)
+_SECRET_CTX_RE = re.compile(r"(?<![A-Za-z])(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|auth|cred(?:ential)?s?|private[_-]?key)(?![A-Za-z])", re.IGNORECASE)
 _CODE_TYPES = frozenset(["string", "number", "boolean", "void", "any", "null", "undefined", "unknown", "never", "object", "bigint", "symbol", "true", "false", "const", "return", "export", "import", "interface", "function", "async", "await", "readonly"])
 _SIDEBAR_LABELS = frozenset(["airdrop", "recents", "shared", "applications", "documents", "desktop", "downloads", "icloud", "trash", "locations", "favorites", "tags"])
 _CURSOR_STRIP = "|│▌█▏▎▍▋▊▉"
@@ -64,6 +68,11 @@ def _is_non_pii_ui_artifact(raw: str, full_line: str, line_conf: float = 1.0) ->
         return True
     if _SECRET_CTX_RE.search(full_line):
         return False
+    stripped_lit = clean.strip("'\"`,;:()[]{}")
+    if _LOOPBACK_IPV4_RE.fullmatch(stripped_lit) or _K8S_POD_RE.fullmatch(stripped_lit):
+        return True
+    if _HEX_COMMIT_RE.fullmatch(stripped_lit) and _COMMIT_CTX_RE.search(full_line):
+        return True
     if clean.isalpha() and _PASCAL_RE.fullmatch(clean):
         return True
     if (

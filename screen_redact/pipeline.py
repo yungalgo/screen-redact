@@ -262,11 +262,13 @@ class ScreenRedactor:
 
         probe = FrameAnalysis(self._frame_seq, w, h, tuple(ordered), tuple(spans), self.detector.last_dirty_tiles, dict(self.last_stats), tuple(hover_locked), (), cur_epoch)
         self.ledger.record(probe)
+        ver = self.ledger.version
         if not (self.hover_lock and (spans or self.ledger.confirmed_count > 0)):
             return probe
-        cands = spans_to_masks(ordered, self.ledger.resolve(probe), w, h).boxes
-        hints = tuple((cb, frame[cb[1] : cb[1] + cb[3], cb[0] : cb[0] + cb[2]].copy()) for cb in cands[:48] if cb not in existing and 0 <= cb[0] < cb[0] + cb[2] <= w and 0 <= cb[1] < cb[1] + cb[3] <= h)
-        return FrameAnalysis(probe.frame_seq, w, h, probe.ordered, probe.spans, probe.dirty_tiles, probe.stats, probe.hover_locked_boxes, hints, cur_epoch)
+        pre_spans = self.ledger.resolve(probe)
+        pre_masks = spans_to_masks(ordered, pre_spans, w, h)
+        hints = tuple((cb, frame[cb[1] : cb[1] + cb[3], cb[0] : cb[0] + cb[2]].copy()) for cb in pre_masks.boxes[:48] if cb not in existing and 0 <= cb[0] < cb[0] + cb[2] <= w and 0 <= cb[1] < cb[1] + cb[3] <= h)
+        return FrameAnalysis(probe.frame_seq, w, h, probe.ordered, probe.spans, probe.dirty_tiles, probe.stats, probe.hover_locked_boxes, hints, cur_epoch, ver, tuple(pre_spans), pre_masks)
 
     def resolve_frame(self, analysis: FrameAnalysis) -> Masks:
         masks, resolved = resolve_analysis_to_boxes(self.ledger, analysis, spans_to_masks)

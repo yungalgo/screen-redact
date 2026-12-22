@@ -284,7 +284,94 @@ class GlinerPiiAdapter(_SharedOcrAdapter):
         return out
 
 
-def create_adapter(name: str, model_dir: str | Path, *, device: str = "cuda", gliner_model: str = "urchade/gliner_multi_pii-v1") -> RedactorAdapter:
+class Gliner2Adapter(_SharedOcrAdapter):
+    """Open-source neural baseline: PP-OCRv5 + GLiNER2 (fastino/gliner2-base-v1, GPU FP16)."""
+
+    name = "gliner2"
+    LABELS: tuple[str, ...] = GlinerPiiAdapter.LABELS
+
+    def __init__(
+        self,
+        model_dir: str | Path,
+        *,
+        device: str = "cuda",
+        model_id: str = "fastino/gliner2-base-v1",
+        threshold: float = 0.45,
+        chunk_chars: int = 900,
+    ):
+        super().__init__(model_dir, device=device)
+        import torch
+        from gliner2 import AutoExtractor
+
+        self._torch = torch
+        loc = "cuda" if (device == "cuda" and torch.cuda.is_available()) else "cpu"
+        self.model = AutoExtractor.from_pretrained(model_id, map_location=loc)
+        self.model.eval()
+        self.threshold = threshold
+        self.chunk_chars = chunk_chars
+
+    def warm(self) -> None:
+        super().warm()
+        use_fp16 = self.device == "cuda" and self._torch.cuda.is_available()
+        with self._torch.inference_mode(), self._torch.autocast("cuda", dtype=self._torch.float16, enabled=use_fp16):
+            self.model.extract_entities(
+                "API_KEY=sk-test-123456 email=ops@example.com",
+                list(self.LABELS),
+                threshold=self.threshold,
+                include_spans=True,
+                include_confidence=True,
+            )
+
+    def _classify_pane(self, pane_lines: list[OcrLine]) -> list[tuple[int, int, int, float]]:
+        chunks: list[list[tuple[int, OcrLine]]] = []
+        cur: list[tuple[int, OcrLine]] = []
+        cur_len = 0
+        for idx, ln in enumerate(pane_lines):
+            add = len(ln.text) + 1
+            if cur and cur_len + add > self.chunk_chars:
+                chunks.append(cur)
+                cur = []
+                cur_len = 0
+            cur.append((idx, ln))
+            cur_len += add
+        if cur:
+            chunks.append(cur)
+
+        out: list[tuple[int, int, int, float]] = []
+        use_fp16 = self.device == "cuda" and self._torch.cuda.is_available()
+        with self._torch.inference_mode(), self._torch.autocast("cuda", dtype=self._torch.float16, enabled=use_fp16):
+            for chunk in chunks:
+                local_lines = [ln for _, ln in chunk]
+                orig_idxs = [idx for idx, _ in chunk]
+                text, offsets = _join_lines_with_offsets(local_lines)
+                if not text.strip():
+                    continue
+                res = self.model.extract_entities(
+                    text,
+                    list(self.LABELS),
+                    threshold=self.threshold,
+                    include_spans=True,
+                    include_confidence=True,
+                )
+                ent_map = res.get("entities", {}) if isinstance(res, dict) else {}
+                for items in ent_map.values():
+                    for ent in items:
+                        if not isinstance(ent, dict) or "start" not in ent or "end" not in ent:
+                            continue
+                        sc = float(ent.get("confidence", 1.0))
+                        for sub_li, cs, ce, score in _map_global_span(int(ent["start"]), int(ent["end"]), sc, offsets):
+                            out.append((orig_idxs[sub_li], cs, ce, score))
+        return out
+
+
+def create_adapter(
+    name: str,
+    model_dir: str | Path,
+    *,
+    device: str = "cuda",
+    gliner_model: str = "urchade/gliner_multi_pii-v1",
+    gliner2_model: str = "fastino/gliner2-base-v1",
+) -> RedactorAdapter:
     if name == "screen-redact":
         return ScreenRedactAdapter(model_dir, device=device)
     if name == "regex-floor":
@@ -293,4 +380,6 @@ def create_adapter(name: str, model_dir: str | Path, *, device: str = "cuda", gl
         return PresidioAdapter(model_dir, device=device)
     if name == "gliner-pii":
         return GlinerPiiAdapter(model_dir, device=device, model_id=gliner_model)
-    raise ValueError(f"Unknown adapter {name!r}. Choose from: screen-redact, regex-floor, presidio, gliner-pii")
+    if name == "gliner2":
+        return Gliner2Adapter(model_dir, device=device, model_id=gliner2_model)
+    raise ValueError(f"Unknown adapter {name!r}. Choose from: screen-redact, regex-floor, presidio, gliner-pii, gliner2")

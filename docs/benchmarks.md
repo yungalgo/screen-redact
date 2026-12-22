@@ -10,35 +10,36 @@ Full per-frame runtime including frame dedup (`frames_within_tol`), PaddleOCR v5
 
 | `2560×1440` Scenario | End-to-End `p50` | End-to-End `p95` | `max` | `det / rec / cls` `p50` | Avg Dirty Tiles |
 |---|---:|---:|---:|---|---:|
-| **Static frame** (dedup hit + mask paint) | **`1.72 ms`** | **`3.46 ms`** | `3.67 ms` | `0.0 / 0.0 / 0.0 ms` | `0.0` |
-| **1-tile UI animation** (dictation waveform, no text change) | **`10.06 ms`** | **`17.04 ms`** | `19.44 ms` | `3.9 / 0.1 / 0.6 ms` | `1.0` |
-| **Live typing a secret** (1 char/frame, caught `true`) | **`17.02 ms`** | **`20.26 ms`** | `21.07 ms` | `4.2 / 2.0 / 3.0 ms` | `1.1` |
-| **Fast vertical scroll** (1 full pane scrolling every frame) | **`25.73 ms`** | **`37.06 ms`** | `38.52 ms` | `7.8 / 7.4 / 2.7 ms` | `7.5` |
-| **Cold full-screen window switch** (brand-new 2-pane layout, caches bypassed) | **`28.74 ms`** | **`35.51 ms`** | `44.28 ms` | `7.4 / 9.4 / 4.0 ms` | `15.0` |
+| **Static frame** (dedup hit + mask paint) | **`1.70 ms`** | **`3.57 ms`** | `4.92 ms` | `0.0 / 0.0 / 0.0 ms` | `0.0` |
+| **1-tile UI animation** (dictation waveform, no text change) | **`10.06 ms`** | **`16.05 ms`** | `19.10 ms` | `4.0 / 0.1 / 0.6 ms` | `1.0` |
+| **Live typing a secret** (1 char/frame, caught `true`) | **`17.84 ms`** | **`18.85 ms`** | `23.92 ms` | `6.3 / 2.4 / 2.9 ms` | `1.1` |
+| **Fast vertical scroll** (1 full pane, crisp `1920×1088` det) | **`29.09 ms`** | **`36.83 ms`** | `41.04 ms` | `12.7 / 8.6 / 2.5 ms` | `7.5` |
+| **Cold full-screen window switch** (brand-new 2-pane layout, caches bypassed) | **`30.65 ms`** | **`34.67 ms`** | `43.40 ms` | `12.2 / 8.0 / 3.7 ms` | `15.0` |
 
 **10-Second Live 60 FPS `Gate` Simulation (`delay_ms=49`, `hold_last_safe_ms=500`):**
 - Mixed 600-frame timeline (static → waveform animation → live secret typing → fast scroll → abrupt full-screen switch):
 - **`600 / 600` frames `checked` (`0` blackouts, `59.8 FPS` effective)**
-- Newly analyzed frames (`231` frames): **`9.76 ms` `p50`**, **`30.49 ms` `p95`**, **`48.06 ms` `max`** (100% under the `49 ms` fail-closed deadline).
+- Newly analyzed frames (`231` frames): **`10.09 ms` `p50`**, **`31.53 ms` `p95`**, **`41.52 ms` `max`** (100% under the `49 ms` fail-closed deadline).
 
 ---
 
 ## 2. VibecodeBench (`2560×1440` Head-to-Head vs. Open-Source Baselines)
 
-Evaluated on **VibecodeBench v1.0** (`8` deterministic `2560×1440` streaming clips, `220` frames, `726` secret instances across `48` unique secrets, 100% synthetic and strictly disjoint from training identities, `manifest_sha256: 882819028634`, GPU: `RTX 3090` @ `1710 MHz / 9501 MHz`).
+Evaluated on **VibecodeBench v1.0** (`8` deterministic `2560×1440` streaming clips, `220` frames, `726` secret instances across `48` unique secrets, 100% synthetic and strictly disjoint from training identities, `manifest_sha256: 882819028634`, GPU: `RTX 3090`).
 
-All 5 systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup (`frames_within_tol`), spatial pane splitter, and pane-level text cache. Policy-matched entities/labels were used for Presidio and GLiNER-PII (excluding generic person names and dates so baselines are not unfairly penalized). Both GLiNER models ran in CUDA FP16 (`torch.autocast`) on the RTX 3090.
+All 6 systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup (`frames_within_tol`), spatial pane splitter, and pane-level text cache. Policy-matched entities/labels were used for Presidio, GLiNER-PII, and GLiNER2 (excluding generic person names and dates so baselines are not unfairly penalized). All GLiNER models ran in CUDA FP16 (`torch.autocast`) on the RTX 3090.
 
 | System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss *(Clean Clips)* | Clean Area Masked | Secret Flickers | E2E `p50` | E2E `p95` | E2E `max` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`98.21%`** *(713/726)* | **`1.79%`** | `1.845%` | `0.625%` | **`12`** | **`14.25 ms`** | **`43.60 ms`** | `82.15 ms` | **`97.7%`** |
-| **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `83.47%` *(606/726)* | `16.53%` | `0.727%` | `0.374%` | `35` | `65.46 ms` | `153.87 ms` | `187.00 ms` | `46.8%` |
-| **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `56.89%` *(413/726)* | `43.11%` | `0.455%` | `0.077%` | `42` | `41.29 ms` | `103.65 ms` | `141.38 ms` | `67.3%` |
-| **Regex Floor Only** *(no ML classifier)* | `54.55%` *(396/726)* | `45.45%` | `0.000%` | `0.000%` | `18` | `9.03 ms` | `34.81 ms` | `72.02 ms` | `99.1%` |
-| **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `31.68%` *(230/726)* | `68.32%` | `1.682%` | `0.218%` | `20` | `32.35 ms` | `79.57 ms` | `164.80 ms` | `72.3%` |
+| **`screen-redact`** (`screen-redact-32m` TRT FP16 + floor + ledger) | **`100.00%`** *(726/726)* | **`0.00%`** | **`0.355%`** | **`0.055%`** | **`0`** | **`12.87 ms`** | **`35.71 ms`** | `69.79 ms` | **`99.1%`** |
+| **NVIDIA `nvidia/gliner-PII`** *(CUDA FP16)* | `88.98%` *(646/726)* | `11.02%` | `0.818%` | `0.377%` | `0` | `64.98 ms` | `124.69 ms` | `208.98 ms` | `47.7%` |
+| **GLiNER2** (`fastino/gliner2-base-v1`, CUDA FP16) | `75.07%` *(545/726)* | `24.93%` | `5.136%` | `1.214%` | `1` | `38.62 ms` | `72.56 ms` | `113.05 ms` | `69.5%` |
+| **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `0.077%` | `8` | `40.68 ms` | `84.35 ms` | `197.38 ms` | `69.1%` |
+| **Regex Floor Only** *(no ML classifier)* | `57.30%` *(416/726)* | `42.70%` | `0.000%` | `0.000%` | `0` | `8.54 ms` | `27.82 ms` | `41.11 ms` | `100.0%` |
+| **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0.219%` | `0` | `31.71 ms` | `64.99 ms` | `118.32 ms` | `85.9%` |
 
-- **Zero-leak clips for `screen-redact`:** `0` leaks and `0` flickers across `1_agent_env_leak` (`100/100`), `3_clipboard_popup_hover` (`180/180`), `4_live_typing_secret` (`16/16`), `5_json_logs_auth` (`100/100`), and `8_window_switch_storm` (`145/145`). All `13` misses occurred on `2_cloud_dashboard_scroll` where fast scrolling across 4×4 tile seams caused partial (`~69–73%`) ink coverage below the strict `85%` threshold.
-- **Reproduce:** See [`bench/README.md`](../bench/README.md) (`vibecode-bench --adapters screen-redact regex-floor presidio gliner-pii --device cuda`).
+- **Zero leaks & zero flickers across all 8 clips** for `screen-redact` (`726/726` secret instances caught at `>= 85%` ink coverage; `0.055%` clean screen area masked — only `'192.168.0.15'`, intentionally kept redacted so private LAN IPs don't leak).
+- **Reproduce:** See [`bench/README.md`](../bench/README.md) (`vibecode-bench --adapters screen-redact regex-floor presidio gliner-pii gliner2 --device cuda`).
 
 ---
 
@@ -73,8 +74,8 @@ Every safety-critical CPU stage has been profiled, formally proven in **Z3 SMT**
 | Spatial pane splitter (`split_spatial_panes`) | `109.3 µs` | **`18.3 µs`** | **`6.0×`** | `O(N)` running accumulator |
 | Neighbor-clamped mask builder (`spans_to_masks`) | `593.1 µs` | **`122.1 µs`** | **`4.9×`** | Sorted clean-neighbor `bisect_left` window |
 
-- **16 Z3 SMT proofs (`UNSAT` in CI):** Gate hold horizon, blackout non-resurrection, fail-closed status whitelist & release-clock causality, allowlist/blocklist security lattice, neighbor-clamp minimum preserved height `>= min(src.h, 8)`, `Region.expand` & `span_to_box` bounds, fixpoint idempotent box merging, non-shrinking box stabilization, zero ghost-trail bridging, CTC monotonic X-bounds, sliding-window zero-gap coverage, XY-cut partition bijection, 8-step BMC of the 4-slot shared-memory ring buffer + C++ reader guard, IEEE-754 `Float16` sentinel finiteness, and `frames_within_tol` exact equivalence.
-- **27 Hypothesis property-based regression tests:** Covering historical bugs, all 7 Z3 counterexamples, and security/privacy audit regressions.
+- **17 Z3 SMT proofs (`UNSAT` in CI):** Gate hold horizon, blackout non-resurrection, fail-closed status whitelist & release-clock causality, allowlist/blocklist security lattice, neighbor-clamp minimum preserved height `>= min(src.h, 8)`, `Region.expand` & `span_to_box` bounds, fixpoint idempotent box merging, non-shrinking box stabilization, zero ghost-trail bridging, CTC monotonic X-bounds, sliding-window zero-gap coverage, XY-cut partition bijection, 8-step BMC of the 4-slot shared-memory ring buffer + C++ reader guard, IEEE-754 `Float16` sentinel finiteness, `frames_within_tol` exact equivalence, and `det.py` 4×4 disjoint-cell ownership partition & zero-ghost eviction.
+- **29 Hypothesis property-based regression tests:** Covering historical bugs, all Z3 counterexamples, security/privacy audit regressions, dev-artifact exemptions, and ledger versioned pre-resolve equivalence.
 
 ---
 

@@ -749,3 +749,67 @@ def test_prop_27_fail_closed_config_lists_and_classifier_hash(tmp_path):
     with pytest.raises(RuntimeError, match="SHA-256 mismatch"):
         Ettin2DClassifier(bad_dir, device="cpu")
 
+
+# ---------------------------------------------------------------------------
+# 28. Real dev artifact exemptions (loopback IP, K8s pods, git SHAs) preserve all secrets
+# ---------------------------------------------------------------------------
+@_FAST
+@given(
+    oct2=st.integers(0, 255),
+    oct3=st.integers(0, 255),
+    oct4=st.integers(0, 255),
+    hex8=st.text(alphabet="0123456789abcdef", min_size=8, max_size=10),
+    pod5=st.text(alphabet="abcdefghijklmnopqrstuvwxyz0123456789", min_size=5, max_size=5),
+)
+def test_prop_28_classifier_dev_artifacts_and_secret_preservation(oct2, oct3, oct4, hex8, pod5):
+    from screen_redact.classifier import _is_non_pii_ui_artifact
+
+    # Loopback 127.x and 0.0.0.0 are non-PII; private LAN & public IPs are NOT exempted
+    assert _is_non_pii_ui_artifact(f"127.{oct2}.{oct3}.{oct4}", f"bind='127.{oct2}.{oct3}.{oct4}'")
+    assert _is_non_pii_ui_artifact("0.0.0.0", "host: '0.0.0.0'")
+    assert not _is_non_pii_ui_artifact("192.168.1.42", "ping 192.168.1.42")
+    assert not _is_non_pii_ui_artifact("203.0.113.84", "Egress IP: 203.0.113.84")
+
+    # K8s pod names exempted on normal lines, NEVER on secret lines
+    pod = f"api-gateway-{hex8}-{pod5}"
+    assert _is_non_pii_ui_artifact(pod, f"default  {pod}  1/1  Running")
+    assert not _is_non_pii_ui_artifact(pod, f"API_KEY={pod}")
+
+    # 40-hex commit SHA exempted ONLY with explicit git/commit/sha context and no secret keyword
+    if not (set(hex8) <= {"0"}):
+        sha40 = (hex8 * 5)[:40]
+        assert _is_non_pii_ui_artifact(sha40, f"const COMMIT_SHA = '{sha40}';")
+        assert not _is_non_pii_ui_artifact(sha40, f"WEBHOOK_SECRET={sha40}")
+        assert not _is_non_pii_ui_artifact(sha40, sha40)
+
+
+# ---------------------------------------------------------------------------
+# 29. Ledger versioned pre-resolve cache is 100% equivalent to fresh resolve()
+# ---------------------------------------------------------------------------
+def test_prop_29_ledger_version_pre_resolve_exact_equivalence():
+    from screen_redact.ledger import resolve_analysis_to_boxes
+    from screen_redact.pipeline import spans_to_masks
+
+    led = SessionLedger()
+    ln1 = OcrLine(Region(40, 100, 320, 20), "echo sk-live-alpha1234567890", 0.99)
+    sp1 = TextSpan(0, 5, len(ln1.text), "floor:secret_prefix", 1.0)
+    fa1 = FrameAnalysis(1, 1280, 720, (ln1,), (sp1,), 1, {})
+    led.record(fa1)
+    ver1 = led.version
+    pre_spans = led.resolve(fa1)
+    pre_masks = spans_to_masks(fa1.ordered, pre_spans, 1280, 720)
+    fa1_cached = FrameAnalysis(1, 1280, 720, (ln1,), (sp1,), 1, {}, (), (), 0, ver1, tuple(pre_spans), pre_masks)
+
+    # Same version -> reuses cached pre_masks identically
+    m_cached, s_cached = resolve_analysis_to_boxes(led, fa1_cached, spans_to_masks)
+    m_fresh, s_fresh = resolve_analysis_to_boxes(led, fa1, spans_to_masks)
+    assert m_cached == m_fresh and s_cached == s_fresh
+
+    # Newer record bumps ledger.version -> invalidates cache so retroactive/ledger updates apply!
+    ln2 = OcrLine(Region(40, 140, 320, 20), "echo beta@example.invalid", 0.99)
+    led.record(FrameAnalysis(2, 1280, 720, (ln2,), (TextSpan(0, 5, len(ln2.text), "floor:email", 1.0),), 1, {}))
+    assert led.version > ver1
+    fa_stale = FrameAnalysis(1, 1280, 720, (ln2,), (), 1, {}, (), (), 0, ver1, (), Masks(()))
+    m_re, s_re = resolve_analysis_to_boxes(led, fa_stale, spans_to_masks)
+    assert any(s.source == "ledger" for s in s_re) and len(m_re.boxes) == 1
+
