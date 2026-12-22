@@ -14,9 +14,9 @@
 
 <br/>
 
-![Live before and after redaction on NVIDIA RTX 3090 across live secret typing, scrolling dashboard, and clipboard hover](docs/assets/demo-live.gif)
+![Live before and after redaction on NVIDIA RTX 3090 across real macOS OMP, Safari, and Finder](docs/assets/demo-live.gif)
 
-<sub>Real NVIDIA RTX 3090 TensorRT FP16 output on synthetic `2560x1440` screens. Secrets, keys, passwords, emails, phones, addresses, and IPs are masked live while code, git logs, and UI stay readable.</sub>
+<sub>Real NVIDIA RTX 3090 TensorRT FP16 output on live `2560x1440` macOS captures of OMP, Safari, and Finder (with synthetic dummy secrets). API keys, DB URIs, emails, phones, addresses, and cards are masked live while code and UI stay readable.</sub>
 
 <br/>
 
