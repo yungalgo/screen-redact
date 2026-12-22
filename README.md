@@ -2,16 +2,15 @@
 
 # screen-redact
 
-**The fastest open-source, fail-closed secret & PII redactor for `2560x1440 @ 60 FPS` coding livestreams.**
+**Real-time, fail-closed secret & PII redaction for vibecoding livestreams in OBS (2560x1440 @ 60 FPS).**
 
-**4x the pixels and 2x the frame rate of 720p@30fps** | **`10.1 ms` p50 / `31.5 ms` p95** live on RTX 3090 | **`100.0%` recall, `0` flickers** on VibeStreamBench | **`17` Z3 formal proofs** | **100% ungated `Apache-2.0` weights**
+**`10.1 ms` p50 / `31.5 ms` p95** on RTX 3090 | **`100.0%` recall, `0` flickers** on VibeStreamBench | **`0` blackouts** at `49 ms` buffer
 
 [![CI](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml/badge.svg)](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yungalgo/screen-redact?color=2ecc71)](https://github.com/yungalgo/screen-redact/releases/latest)
 [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-screen--redact--32m-ffd21e.svg)](https://huggingface.co/yungalgo/screen-redact-32m)
 [![License](https://img.shields.io/badge/license-Apache--2.0%20%2F%20GPL--2.0%2B-38bdf8.svg)](LICENSE)
 [![Formal Proofs](https://img.shields.io/badge/Z3%20SMT%20proofs-17%20UNSAT-a78bfa.svg)](tests/test_formal_invariants.py)
-[![VibeStreamBench](https://img.shields.io/badge/VibeStreamBench-100.0%25%20%7C%2035.7ms%20p95-2dd4bf.svg)](bench/README.md)
 
 <br/>
 
@@ -25,19 +24,16 @@
 
 ## Why I built this
 
-Vibe coding on stream has been taking off (especially after the xQc stream), with more people building live using agents like [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex).
+Vibecoding on stream has been blowing up since [xQc went viral on X](https://x.com/poteto/status/2131297203998036158), with more people streaming live using [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex).
 
-There has not really been a serious open system to protect against PII and secret leaks at livestream speed. Closed projects like [Blink](https://huggingface.co/Igorblinkk/Blink-4.3M) claim near-perfect scores on their own self-designed benchmark ([StreamBench](https://github.com/IgorBlink/StreamBench)), which grades synthetic pixel-art games, outdoor street signs, and a Clean split that is half Russian Cyrillic, while shipping zero public weights to verify any of it. Meanwhile, open general-purpose models like NVIDIA `gliner-PII` (`124.7 ms` p95) and `GLiNER2` (`72.6 ms` p95) blow past a `49 ms` budget at `1440p`, and regexes or Microsoft Presidio miss bare passwords, DB URIs, and custom tokens.
-
-So I built `screen-redact` to beat every open baseline on recall, false positives, and `1440p @ 60 FPS` speed, with every single weight, proof, benchmark, and line of C++/Python code completely open. Even standalone (no regex floor, no ledger), our 32M distilled model (`screen-redact-32m`) outperforms NVIDIA's 435M `gliner-PII` on recall (`95.7%` vs `89.0%`) and clean word loss (`2.3x` lower) while running `4.1x` faster (`30.6 ms` vs `124.7 ms` p95).
+I wanted to stream without leaking keys or personal info, so I went looking for a redactor. I saw someone post [Blink](https://huggingface.co/Igorblinkk/Blink-4.3M) and tried to use it, only to realize it is closed source. When I inspected its benchmark ([StreamBench](https://github.com/IgorBlink/StreamBench)), it was not relevant to my use case at all: it was full of Cyrillic text, street signs, and video games. I just wanted something fast, local, and open that covers me for coding, browsing, and Finder use, so I built `screen-redact` (and `VibeStreamBench` to test it against real baselines).
 
 Core features:
-- **Native `2560x1440 @ 60 FPS` fail-closed OBS pipeline:** stock PaddleOCR v5 + our distilled `screen-redact-32m` 2D transformer in TensorRT FP16 + native C++ OBS plugin (`200 ms` watchdog that drops to black if anything stalls).
-- **Formally verified safety invariants:** `17` Z3 SMT proofs (`UNSAT`) and `29` Hypothesis property tests running in CI on every commit.
-- **Custom dataset builder & fine-tuning:** scripts to generate your own training data and run a fast fine-tune/distillation pass for your own apps and themes.
-- **Customizable configuration:** `settings.json` plus `blocklist.txt` and `allowlist.txt` for buffer delay, FPS, thresholds, hover lock, retroactive typing, and mask colors.
-- **Open benchmark (`VibeStreamBench`):** reproducible `2560x1440` streaming benchmark with adapters to compare against other tools.
-- **Built for one setup, easy to extend:** tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture), and open-source contributions are welcome for other operating systems, capture paths, or resolutions.
+- **Fail-closed `2560x1440 @ 60 FPS` OBS pipeline:** stock PaddleOCR v5 + distilled `screen-redact-32m` (TensorRT FP16) + native C++ OBS plugin with a `200 ms` blackout watchdog.
+- **Custom dataset builder & fine-tuning:** generate your own training data and run a fast fine-tune for your apps and themes.
+- **Customizable configuration:** `settings.json`, `blocklist.txt`, and `allowlist.txt` for buffer delay, FPS, thresholds, hover lock, retroactive typing, and mask colors.
+- **Open benchmark (`VibeStreamBench`):** reproducible `2560x1440` streaming suite to compare against other models and redactors.
+- **Built for one setup, easy to extend:** tested on Windows + NVIDIA (`2560x1440 @ 60 FPS` HDMI capture); open-source contributions are welcome for other operating systems, capture paths, or resolutions.
 
 ---
 
