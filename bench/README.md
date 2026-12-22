@@ -2,7 +2,7 @@
 
 **An open, deterministic `2560×1440` live secret & PII redaction benchmark for vibecoding livestreams.**
 
-Streaming AI-assisted coding (`Claude Code`, `Codex`, terminals, `.env` files, Stripe/Vercel dashboards, clipboard managers, JSON API logs) breaks traditional PII detectors: secrets are unprefixed passwords, DB URIs, and JWTs mixed densely with UUIDs, git hashes, `localhost` IPs, SQL, and timestamps—and a single late frame or mask flicker leaks credentials to chat.
+Streaming AI-assisted coding (`Claude Code`, `Codex`, terminals, `.env` files, Stripe/Vercel dashboards, clipboard managers, JSON API logs) breaks traditional PII detectors. Secrets are often unprefixed passwords, DB URIs, and JWTs mixed densely with UUIDs, git hashes, `localhost` IPs, SQL, and timestamps, and a single late frame or mask flicker leaks credentials to chat.
 
 **VibeStreamBench** procedurally renders **8 deterministic `2560×1440` streaming clips (`220` frames)** with **100% synthetic, training-disjoint secrets** and exact pixel-level ground truth, and evaluates any redactor through a 10-line `RedactorAdapter` interface.
 
@@ -29,7 +29,7 @@ Streaming AI-assisted coding (`Claude Code`, `Codex`, terminals, `.env` files, S
 
 ## Strict Pixel & Temporal Scoring
 
-- **Secret Leak Rate:** Checked at the **ink-pixel level**—a secret only counts as redacted if `>= 85%` of its rendered ink pixels are covered by returned mask boxes. Partial half-masks count as leaks.
+- **Secret Leak Rate:** Checked at the **ink-pixel level**. A secret only counts as redacted if `>= 85%` of its rendered ink pixels are covered by returned mask boxes. Partial half-masks count as leaks.
 - **Clean Word Loss:** Fraction of clean code/UI word boxes with `>= 15%` ink pixels obscured by false-positive masks.
 - **Secret Flickers:** Count of consecutive frames where an already-redacted tracked secret becomes exposed while remaining on screen.
 - **End-to-End `2560×1440` Latency:** Wall-clock `p50` / `p95` / `max` ms per frame and `%` finishing within the **`49 ms`** fail-closed deadline.

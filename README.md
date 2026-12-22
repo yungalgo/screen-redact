@@ -2,7 +2,7 @@
 
 # screen-redact
 
-**Open-source (`Apache-2.0`), fail-closed secret & PII redaction for `2560×1440 @ 60 FPS` programming livestreams in OBS.**
+**Open-source (`Apache-2.0`), fail-closed secret & PII redaction for `2560x1440 @ 60 FPS` coding livestreams in OBS.**
 
 [![CI](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml/badge.svg)](https://github.com/yungalgo/screen-redact/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yungalgo/screen-redact?color=2ecc71)](https://github.com/yungalgo/screen-redact/releases/latest)
@@ -11,26 +11,36 @@
 [![Formal Proofs](https://img.shields.io/badge/Z3%20SMT%20proofs-17%20UNSAT-a78bfa.svg)](tests/test_formal_invariants.py)
 [![VibeStreamBench](https://img.shields.io/badge/VibeStreamBench-100.0%25%20%7C%2035.7ms%20p95-2dd4bf.svg)](bench/README.md)
 
-*100% on-device · Native C++ OBS fail-closed plugin (`200 ms` watchdog) · Ungated `screen-redact-32m` weights · Full training pipeline included*
-
 <br/>
 
 ![Live before and after redaction on NVIDIA RTX 3090 across live secret typing, scrolling dashboard, and clipboard hover](docs/assets/demo-live.gif)
 
-<sub>Real NVIDIA RTX 3090 TensorRT FP16 output on 100% synthetic `2560×1440` streams: API keys, passwords, JWTs, webhook secrets, emails, phones, street addresses, and IPs are masked live with zero flicker while code, git logs, and UI stay crisp.</sub>
+<sub>Real NVIDIA RTX 3090 TensorRT FP16 output on synthetic `2560x1440` screens. Secrets, keys, passwords, emails, phones, addresses, and IPs are masked live while code, git logs, and UI stay readable.</sub>
 
 </div>
 
 ---
 
-## VibeStreamBench (`2560×1440` Head-to-Head)
+## Why I built this
+
+If you livestream coding (especially with AI agents like Claude Code or Codex), your screen is a minefield. One `cat .env`, one terminal scroll, one Stripe tab, or one clipboard popup and an API key, password, email, or home address is sitting in chat forever.
+
+Existing options either leak too much (regexes and standard PII libraries miss bare passwords, DB URIs, and custom tokens), run too slowly for `1440p @ 60 FPS` (large NER models blow past a 49 ms frame budget), or keep their weights closed.
+
+So I built `screen-redact`: an on-device redaction pipeline that sits between an HDMI capture card and OBS. It reads text with stock PaddleOCR v5, spots secrets and personal info with a small 32M-parameter 2D layout model we trained (`screen-redact-32m`), and only sends frames to OBS after they clear the gate. If anything stalls or crashes, OBS immediately drops to black via a native C++ `200 ms` watchdog.
+
+Everything is open and local: the runtime, the OBS plugin, the `screen-redact-32m` weights, our benchmark (`VibeStreamBench`), and the dataset/training scripts if you want to fine-tune it on your own apps.
+
+---
+
+## VibeStreamBench (`2560x1440` Head-to-Head)
 
 ![VibeStreamBench head-to-head recall and p95 latency vs NVIDIA GLiNER-PII, GLiNER2, and Microsoft Presidio](docs/assets/vibestreambench-results.png)
 
 <details>
-<summary>View exact VibeStreamBench numbers & reproduction command (<code>8</code> clips · <code>220</code> frames · <code>726</code> secrets · <code>manifest=882819028634</code>)</summary>
+<summary>Exact VibeStreamBench numbers & reproduction command (<code>8</code> clips, <code>220</code> frames, <code>726</code> secrets, <code>manifest=882819028634</code>)</summary>
 
-All systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup, spatial pane splitter, and pane text cache on the same RTX 3090 `2560×1440` frames ([full benchmark guide](bench/README.md)):
+All systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, static-frame dedup, spatial pane splitter, and pane text cache on the same RTX 3090 `2560x1440` frames ([full benchmark guide](bench/README.md)):
 
 | System *(RTX 3090, shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss | Secret Flickers | E2E `p50` | E2E `p95` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -50,45 +60,45 @@ uv run vibestream-bench --adapters screen-redact screen-redact-32m-only regex-fl
 
 ---
 
-## Real-Time `2560×1440 @ 60 FPS` Performance
+## Real-Time `2560x1440 @ 60 FPS` Latency
 
 ![End-to-end 2560x1440 @ 60 FPS latency across 5 workloads and 10s live Gate test on RTX 3090](docs/assets/rtx3090-latency.png)
 
-Full distillation ablations (`68M → 32M → 17M`), held-out real-desktop OCR evaluation (`0/305` classifier misses, `0.00%` clean-screen FP), CPU hot-path speedups (`432×` / `183×` / `104×`), **17 Z3 SMT proofs**, **29 Hypothesis tests**, and zero-shot `StreamBench 1.1` notes live in **[`docs/benchmarks.md`](docs/benchmarks.md)**.
+Distillation ablations (`68M -> 32M -> 17M`), held-out real-desktop OCR numbers (`0/305` classifier misses, `0.00%` clean-screen FP), CPU hot-path speedups, **17 Z3 SMT proofs**, **29 Hypothesis property tests**, and zero-shot `StreamBench 1.1` notes are in **[`docs/benchmarks.md`](docs/benchmarks.md)**.
 
 ---
 
 ## Quickstart (Windows Capture PC + OBS Studio)
 
-**Prerequisites:** Windows 10/11 + NVIDIA GPU (tested on RTX 3090), OBS Studio 30+, [`uv`](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`), and FFmpeg (`winget install Gyan.FFmpeg`).
+**Requirements:** Windows 10/11 with an NVIDIA GPU (tested on RTX 3090), OBS Studio 30+, [`uv`](https://docs.astral.sh/uv/) (`winget install astral-sh.uv`), and FFmpeg (`winget install Gyan.FFmpeg`).
 
 ```powershell
 git clone https://github.com/yungalgo/screen-redact.git
 cd screen-redact
 
 # 1. One-command setup: Python 3.12 + CUDA/TensorRT 10, SHA-256 verified models,
-#    pre-built OBS plugin (screen-redact-obs.dll), and RTX GPU self-check:
+#    pre-built OBS plugin (screen-redact-obs.dll), and GPU self-check:
 .\scripts\windows\setup.ps1
 
 # 2. (Recommended, once in Admin PowerShell) Lock NVIDIA boost clocks via direct nvidia-smi tasks:
 .\scripts\windows\install-gpu-boost.ps1
 
-# 3. In OBS Studio: remove raw capture sources, add "Screen Redact", and leave Channel ID BLANK.
+# 3. In OBS Studio: remove raw capture sources, add "Screen Redact", and leave Channel ID blank.
 
 # 4. Start live 60 FPS filtered capture (replace with your DirectShow capture device name):
 .\scripts\windows\run-screen-redact.ps1 -Capture -Device "AVerMedia HD Capture GC573 1"
 ```
 
-*(Prefer building `screen-redact-obs.dll` from source? Run `.\obs\build-obs-dll.ps1` with Visual Studio C++ Build Tools + CMake. Pass `-DebugOverlay` for live diagnostics or `-Slate` to verify OBS connectivity.)*
+Prefer building `screen-redact-obs.dll` from source? Run `.\obs\build-obs-dll.ps1` with Visual Studio C++ Build Tools + CMake. Pass `-DebugOverlay` for live boxes and timing, or `-Slate` to test OBS connectivity.
 
 ---
 
 ## Architecture: Stock vs. Trained
 
-![Pipeline architecture distinguishing unmodified stock PaddleOCR v5 stages from our trained screen-redact-32m classifier and fail-closed OBS plugin](docs/assets/architecture.png)
+![Pipeline architecture: stock PaddleOCR v5 stages vs our trained screen-redact-32m classifier and fail-closed OBS plugin](docs/assets/architecture.png)
 
 <details>
-<summary>Inspect real RTX 3090 <code>--debug-overlay</code> HUD (<code>12.4 ms</code> frame: green OCR lines, red masked spans with confidence tags)</summary>
+<summary>Real RTX 3090 <code>--debug-overlay</code> HUD (<code>12.4 ms</code> frame: green OCR boxes, red masked spans with confidence tags)</summary>
 
 <br/>
 
@@ -98,21 +108,21 @@ cd screen-redact
 
 ---
 
-## Policy, Configuration & Honest Scope
+## Policy, Configuration & Known Limits
 
-- **Default 2-Category Policy:** Redacts **(1) secrets & credentials** (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, cards) and **(2) personal contact & location** (emails, phone numbers, street addresses, non-loopback IPs). Keeps code, identifiers, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pods, commit SHAs, timestamps, and public URLs visible.
-- **Configuration:** Tune [`screen_redact/settings.json`](screen_redact/settings.json) (`delay_ms`, `fps`, `hold_last_safe_ms`, `retroactive_typing`, `hover_lock`, `threshold`, `redact_home_paths`, mask RGB colors) plus optional gitignored **`blocklist.txt`** *(always redact, always wins)* and **`allowlist.txt`** *(exact-match never redact)*. Startup is fail-closed: missing configured files or missing `screen-redact-32m` abort instead of silently degrading.
-- **Tested Scope & Limits:** Windows 10/11 + NVIDIA GPU host (`2560×1440 @ 60 FPS`; captures **any OS over HDMI** with zero software on the streamed machine). Tuned for English developer UIs (`>= 25` RGB contrast, `7–84 px` line height)—not IRL outdoor cameras, QR codes, or non-English scripts. Plain-English BIP-39 wallet seed phrases are not caught by default (add critical words to `blocklist.txt`). At `N=305`, `0/305` real held-out misses supports a ~`1%` 95% upper bound; always pair with `blocklist.txt` for mission-critical strings.
+- **What gets redacted:** (1) secrets and credentials (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, card numbers) and (2) personal contact and location (emails, phone numbers, street addresses, non-loopback IPs). Code, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pods, commit SHAs, timestamps, and public URLs stay visible.
+- **Configuration:** Edit [`screen_redact/settings.json`](screen_redact/settings.json) (`delay_ms`, `fps`, `hold_last_safe_ms`, `retroactive_typing`, `hover_lock`, `threshold`, `redact_home_paths`, mask RGB colors) plus optional gitignored **`blocklist.txt`** *(always redact, always wins)* and **`allowlist.txt`** *(exact-match never redact)*. Startup fails closed if an explicitly configured file or `screen-redact-32m` is missing.
+- **Known limits:** Runs on Windows 10/11 + NVIDIA GPU at `2560x1440 @ 60 FPS` (captures any OS over HDMI with no software on the streamed machine). Tuned for English desktop UIs (`>= 25` RGB contrast, `7-84 px` line height). Plain-English 12/24-word BIP-39 wallet seed phrases look like normal prose and are not caught by default, so add any critical strings to `blocklist.txt`. At `N=305`, `0/305` real held-out misses supports a ~`1%` 95% upper bound; pair with `blocklist.txt` for anything you cannot risk showing.
 
 ---
 
 ## Post-Train on Your Own Apps & Tests
 
 ```bash
-# Reproduce our full 68M teacher -> screen-redact-32m distillation pipeline on any Linux GPU VM:
+# Reproduce the 68M teacher -> screen-redact-32m distillation pipeline on a Linux GPU VM:
 ./train/cloud_setup.sh
 
-# Or mix in your own OCR-aligned captures (captured with synthetic dummy secrets):
+# Or mix in your own OCR-aligned captures (captured with fake dummy secrets):
 uv run --extra datagen python -m capture_real.run_capture --out data/real_captures
 uv run --extra datagen python -m datagen.align_captures --captures data/real_captures --models models --out data/aligned
 uv run --extra datagen python -m datagen.augment --in-jsonl data/aligned/train.jsonl --out-jsonl data/aligned/train_aug.jsonl --copies 12
@@ -123,5 +133,5 @@ uv sync --python 3.12 --extra runtime-cpu --extra datagen --extra dev
 uv run ruff check screen_redact datagen capture_real train scripts bench tests && uv run pytest -q
 ```
 
-**More docs:** [`bench/README.md`](bench/README.md) (VibeStreamBench) · [`docs/benchmarks.md`](docs/benchmarks.md) (full tables & Z3 proofs) · [`MODEL_CARD.md`](MODEL_CARD.md) (`screen-redact-32m` model card).  
+**More docs:** [`bench/README.md`](bench/README.md) (VibeStreamBench) | [`docs/benchmarks.md`](docs/benchmarks.md) (full tables & Z3 proofs) | [`MODEL_CARD.md`](MODEL_CARD.md) (`screen-redact-32m` model card) | [`Hugging Face`](https://huggingface.co/yungalgo/screen-redact-32m).  
 **Licensing:** Python runtime, VibeStreamBench, training code, and `screen-redact-32m` weights are **`Apache-2.0`** ([`LICENSE`](LICENSE)). The native OBS plugin (`obs/`) is **`GPL-2.0-or-later`** ([`obs/LICENSE`](obs/LICENSE)) to match `libobs`. Upstream PaddleOCR v5 and `jhu-clsp/ettin-encoder-*` weights are **`Apache-2.0`**.

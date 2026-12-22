@@ -44,7 +44,7 @@ All systems share the exact same TensorRT FP16 `PP-OCRv5` detector/recognizer, s
 | **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0.219%` | `0` | `31.71 ms` | `64.99 ms` | `118.32 ms` | `85.9%` |
 
 - **Model-only vs. full stack:** Even with zero regex floor and zero temporal ledger, **`screen-redact-32m` only** beats every standalone model (`95.73%` vs. `88.98%` recall, `0.355%` vs. `0.818%` clean loss, `4.1×` lower `p95` latency, `100.0% <= 49 ms`). Adding `+ floor + ledger` closes the remaining 31 instances (Luhn card digits + duplicate clipboard preview) to **`100.00%` (`726/726`)**.
-- **Note on Presidio:** Stock Microsoft Presidio caught 100% of emails, phones, public IPs, and credit cards (beating `regex-floor` on contact-heavy `2_cloud_dashboard_scroll`: `99/185` vs. `79/185`), but lacks built-in API-key, JWT, and password recognizers—the same reason `OCR rules` outscores Presidio on StreamBench 1.1 (`25.9` vs. `16.1`).
+- **Note on Presidio:** Stock Microsoft Presidio caught 100% of emails, phones, public IPs, and credit cards (beating `regex-floor` on contact-heavy `2_cloud_dashboard_scroll`: `99/185` vs. `79/185`), but lacks built-in API-key, JWT, and password recognizers. That is the same reason `OCR rules` outscores Presidio on StreamBench 1.1 (`25.9` vs. `16.1`).
 - **Reproduce:** See [`bench/README.md`](../bench/README.md) (`vibestream-bench --adapters screen-redact screen-redact-32m-only regex-floor presidio gliner-pii gliner2 --device cuda`).
 
 ---

@@ -18,17 +18,17 @@ pipeline_tag: token-classification
 
 # screen-redact-32m
 
-`screen-redact-32m` is an open-source (`Apache-2.0`) **32M-parameter 2D layout-aware token classifier** (`65.9 MB`, GeGLU-safe mixed FP16 ONNX) for real-time, on-device secret and PII redaction in `2560×1440 @ 60 FPS` programming livestreams.
+`screen-redact-32m` is an open-source (`Apache-2.0`) **32M-parameter 2D layout-aware token classifier** (`65.9 MB`, GeGLU-safe mixed FP16 ONNX) for real-time, on-device secret and PII redaction in `2560x1440 @ 60 FPS` coding livestreams.
 
 Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, w, h)` on top of [`jhu-clsp/ettin-encoder-32m`](https://huggingface.co/jhu-clsp/ettin-encoder-32m), fine-tuning a 68M teacher on synthetic developer/UI layouts + NVIDIA Nemotron-PII + OCR-aligned desktop layouts, and knowledge-distilling into this 32M student.
 
-- **100% open & ungated (`Apache-2.0`):** Weights, full OBS runtime (`screen-redact-obs.dll`), **VibeStreamBench**, synthetic corpus builder, real-capture aligner, and distillation trainer are public at [`github.com/yungalgo/screen-redact`](https://github.com/yungalgo/screen-redact).
+- **Open & ungated (`Apache-2.0`):** Weights, full OBS runtime (`screen-redact-obs.dll`), **VibeStreamBench**, synthetic corpus builder, real-capture aligner, and distillation trainer are public at [`github.com/yungalgo/screen-redact`](https://github.com/yungalgo/screen-redact).
 - **100% on-device:** Video never leaves your machine.
 - **Isolated Stage 3 latency (RTX 3090, TensorRT FP16):** `1.02 ms` (`b=1, L=256`), `1.17 ms` (`b=1, L=512`), `1.21 ms` (`b=2, L=512`), `2.32 ms` (`b=4, L=640`).
 
 ![Live before and after redaction on NVIDIA RTX 3090](docs/assets/demo-live.gif)
 
-## VibeStreamBench (`2560×1440`, RTX 3090)
+## VibeStreamBench (`2560x1440`, RTX 3090)
 
 ![VibeStreamBench head-to-head recall and p95 latency chart](docs/assets/vibestreambench-results.png)
 
@@ -42,11 +42,11 @@ Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, 
 | **Regex Floor Only** *(no ML)* | `57.30%` *(416/726)* | `42.70%` | `0.000%` | `0` | `8.54 ms` | `27.82 ms` | `100.0%` |
 | **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0` | `31.71 ms` | `64.99 ms` | `85.9%` |
 
-## End-to-End `2560×1440 @ 60 FPS` Latency (RTX 3090)
+## End-to-End `2560x1440 @ 60 FPS` Latency (RTX 3090)
 
 ![End-to-end 2560x1440 @ 60 FPS latency on RTX 3090](docs/assets/rtx3090-latency.png)
 
-## Architecture — What Is Stock vs. What We Trained
+## Architecture: What Is Stock vs. What We Trained
 
 ![Pipeline architecture: stock PaddleOCR v5 vs trained screen-redact-32m](docs/assets/architecture.png)
 
@@ -59,9 +59,9 @@ Built by adding learned **2D screen bounding-box embeddings** `(x0, y0, x1, y1, 
 
 ## Redaction Policy & Limitations
 
-- **Redacted (2 categories):** (1) Secrets & credentials (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, cards) and (2) personal contact & location (emails, phone numbers, street addresses, non-loopback IPs).
+- **Redacted (2 categories):** (1) secrets and credentials (API keys, JWTs, passwords, `.env`/JSON secrets, DB URIs, private keys, PINs, cards) and (2) personal contact and location (emails, phone numbers, street addresses, non-loopback IPs).
 - **Kept visible:** Source code, generic person names, file paths *(opt-in via `redact_home_paths`)*, git diffs, K8s pod names, commit SHAs, metrics, timestamps, terminal prompts, public URLs, and normal prose.
-- **Known limits:** English developer UIs at `2560×1440` (other languages/themes benefit from post-training with our included dataset builder); BIP-39 wallet seed phrases are not caught by default (use `blocklist.txt`); at `N=305`, `0/305` supports a 95% upper miss bound of ~`1%`. All secrets in our real-UI training captures were 100% synthetic dummy values.
+- **Known limits:** Tuned for English desktop UIs at `2560x1440` (other languages or themes benefit from post-training with the included dataset builder). Plain-English BIP-39 wallet seed phrases are not caught by default (use `blocklist.txt`). At `N=305`, `0/305` supports a 95% upper miss bound of ~`1%`. All secrets in our real-UI training captures were synthetic dummy values.
 
 ## Quickstart
 
