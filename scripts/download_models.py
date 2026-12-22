@@ -14,7 +14,7 @@ from screen_redact.rec import REC_MODEL, REC_SHA256
 
 DET_URL = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/det/ch_PP-OCRv5_det_mobile.onnx"
 REC_URL = "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/en_PP-OCRv5_rec_mobile.onnx"
-DEFAULT_RELEASE_BASE = "https://github.com/yungalgo/screen-redact/releases/download/v1.1.0"
+DEFAULT_RELEASE_BASE = "https://github.com/yungalgo/screen-redact/releases/download/v1.0.0"
 
 
 def _sha256(path: Path) -> str:

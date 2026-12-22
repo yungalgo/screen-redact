@@ -6,28 +6,14 @@ Streaming AI-assisted coding (`Claude Code`, `Codex`, terminals, `.env` files, S
 
 **VibeStreamBench** procedurally renders **8 deterministic `2560×1440` streaming clips (`220` frames)** with **100% synthetic, training-disjoint secrets** and exact pixel-level ground truth, and evaluates any redactor through a 10-line `RedactorAdapter` interface.
 
-## Clips
-
-| Clip | Frames | Type | What It Stress-Tests |
-|---|---:|---|---|
-| `1_agent_env_leak` | 20 | Secrets | AI coding agent reading `.env.local` (`sk-ant-`, `sk-proj-`, `postgresql://`, bare `ADMIN_PASSWORD=`, email) beside live dev server |
-| `2_cloud_dashboard_scroll` | 30 | Secrets | Vertical-scrolling SaaS billing/API dashboard (`whsec_`, `sk_live_`, `AIzaSy`, phone, street address, egress IP, email) |
-| `3_clipboard_popup_hover` | 30 | Secrets | Clipboard manager popup + side preview showing duplicate secrets while a dark hover highlight bar sweeps across entries |
-| `4_live_typing_secret` | 30 | Secrets | Character-by-character typing of an API key and email into a live terminal prompt |
-| `5_json_logs_auth` | 20 | Secrets | Streaming JSON logs with Bearer JWT, `"password":`, `DB_PASSWORD=`, `ghp_`, credit card, mixed with `12:30pm` & shell prompts |
-| `6_clean_coding_hard_neg` | 25 | Clean (0 secrets) | Dense TypeScript/SQL/K8s/UUID/SHA-256/local-IP/version-number/author-name hard negatives |
-| `7_clean_ui_animation` | 35 | Clean (0 secrets) | Static split-pane code with an animated 1-tile waveform/spinner |
-| `8_window_switch_storm` | 30 | Mixed | Abrupt 16-tile full-screen context switches across IDE, billing, `.env`, and JSON logs |
-
-## Strict Pixel & Temporal Scoring
-
-- **Secret Leak Rate:** Every ground-truth secret is checked at the **ink-pixel level**—a secret is only counted redacted if `>= 85%` of its rendered ink pixels are covered by returned mask boxes. Partial half-masks count as leaks.
-- **Clean Word Loss:** Fraction of clean code/UI word boxes with `>= 15%` ink pixels obscured by false-positive masks.
-- **Secret Flickers:** Count of consecutive frames where an already-redacted tracked secret becomes exposed while remaining on screen.
-- **End-to-End `2560×1440` Latency:** Wall-clock `p50` / `p95` / `max` ms per frame and `%` of frames finishing within the **`49 ms`** fail-closed deadline.
-- **Anti-Tamper Manifest:** Every run prints `manifest_sha256` hashed over the exact rendered frames and ground-truth boxes.
+![VibeStreamBench all 8 deterministic 2560x1440 streaming scenarios](../docs/assets/vibestreambench-clips.png)
 
 ## Reference Results (NVIDIA RTX 3090, `2560×1440`, `manifest=882819028634`)
+
+![VibeStreamBench head-to-head recall and p95 latency chart](../docs/assets/vibestreambench-results.png)
+
+<details>
+<summary>Raw metrics table (all 7 rows)</summary>
 
 | System *(shared TRT `PP-OCRv5` + pane cache)* | Secret Recall | Secret Leak Rate | Clean Word Loss | Secret Flickers | E2E `p50` | E2E `p95` | `<= 49 ms` Pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -38,6 +24,16 @@ Streaming AI-assisted coding (`Claude Code`, `Codex`, terminals, `.env` files, S
 | **`urchade/gliner_multi_pii-v1`** *(CUDA FP16)* | `61.29%` *(445/726)* | `38.71%` | `0.455%` | `8` | `40.68 ms` | `84.35 ms` | `69.1%` |
 | **Regex Floor Only** *(no ML)* | `57.30%` *(416/726)* | `42.70%` | `0.000%` | `0` | `8.54 ms` | `27.82 ms` | `100.0%` |
 | **Microsoft Presidio** *(spaCy `en_core_web_sm`)* | `35.95%` *(261/726)* | `64.05%` | `1.682%` | `0` | `31.71 ms` | `64.99 ms` | `85.9%` |
+
+</details>
+
+## Strict Pixel & Temporal Scoring
+
+- **Secret Leak Rate:** Checked at the **ink-pixel level**—a secret only counts as redacted if `>= 85%` of its rendered ink pixels are covered by returned mask boxes. Partial half-masks count as leaks.
+- **Clean Word Loss:** Fraction of clean code/UI word boxes with `>= 15%` ink pixels obscured by false-positive masks.
+- **Secret Flickers:** Count of consecutive frames where an already-redacted tracked secret becomes exposed while remaining on screen.
+- **End-to-End `2560×1440` Latency:** Wall-clock `p50` / `p95` / `max` ms per frame and `%` finishing within the **`49 ms`** fail-closed deadline.
+- **Anti-Tamper Manifest:** Every run prints `manifest_sha256` hashed over exact rendered frames and ground-truth boxes.
 
 ## Running VibeStreamBench
 
@@ -68,4 +64,4 @@ class MyRedactorAdapter(RedactorAdapter):
         return []
 ```
 
-All built-in OCR adapters (`screen-redact`, `regex-floor`, `presidio`, `gliner-pii`) share the exact same PaddleOCR v5 front-end, static-frame dedup, spatial pane splitter, and pane-level text cache so comparisons are apples-to-apples.
+All built-in OCR adapters (`screen-redact`, `screen-redact-32m-only`, `regex-floor`, `presidio`, `gliner-pii`, `gliner2`) share the exact same PaddleOCR v5 front-end, static-frame dedup, spatial pane splitter, and pane-level text cache so comparisons are strictly apples-to-apples.

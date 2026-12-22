@@ -6,6 +6,8 @@ All runtime latency numbers below were measured on **Windows 11 + NVIDIA GeForce
 
 ## 1. End-to-End `2560×1440 @ 60 FPS` Latency (RTX 3090)
 
+![End-to-end 2560x1440 @ 60 FPS latency on RTX 3090](assets/rtx3090-latency.png)
+
 Full per-frame runtime including frame dedup (`frames_within_tol`), PaddleOCR v5 dirty-tile detection, cached CTC recognition, `screen-redact-32m` 2D batched classification, deterministic floor, temporal ledger, hover lock, and 1440p mask painting across dense 2-pane developer layouts (`~82–92` OCR lines/frame):
 
 | `2560×1440` Scenario | End-to-End `p50` | End-to-End `p95` | `max` | `det / rec / cls` `p50` | Avg Dirty Tiles |
@@ -24,6 +26,8 @@ Full per-frame runtime including frame dedup (`frames_within_tol`), PaddleOCR v5
 ---
 
 ## 2. VibeStreamBench (`2560×1440` Head-to-Head vs. Open-Source Baselines)
+
+![VibeStreamBench head-to-head recall and p95 latency chart](assets/vibestreambench-results.png)
 
 Evaluated on **VibeStreamBench v1.0** (`8` deterministic `2560×1440` streaming clips, `220` frames, `726` secret instances across `48` unique secrets, 100% synthetic and strictly disjoint from training identities, `manifest_sha256: 882819028634`, GPU: `RTX 3090`).
 

@@ -10,7 +10,7 @@
     .\scripts\windows\setup.ps1 -NoTrt
 #>
 param(
-    [string]$ReleaseTag = "v1.1.0",
+    [string]$ReleaseTag = "v1.0.0",
     [string]$ObsInstallDir = "C:\Program Files\obs-studio",
     [switch]$NoTrt,
     [switch]$SkipObsPlugin,
