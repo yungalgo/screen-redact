@@ -23,7 +23,11 @@
 
 ## Why I built this
 
-Vibe coding on stream has been taking off (especially after the xQc stream), with more people building live using agents like [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex). There has not really been a good open system to protect against PII and secret key leaks while streaming live, so I built `screen-redact`.
+Vibe coding on stream has been taking off (especially after the xQc stream), with more people building live using agents like [OMP](https://github.com/can1357/oh-my-pi), [Pi](https://pi.dev), [AGY](https://antigravity.google), [Claude Code](https://github.com/anthropics/claude-code), and [Codex](https://github.com/openai/codex).
+
+There has not really been a good open system to protect against PII and secret key leaks while streaming live. Existing options fall short in one of three ways: regexes and traditional PII libraries miss bare passwords, DB URIs, and custom tokens; general-purpose NER models are too slow for `1440p @ 60 FPS` (blowing past a 49 ms frame budget) or flicker across frames; and commercial tools keep their weights closed.
+
+So I built `screen-redact` to solve this locally and openly.
 
 Core features:
 - **On-device fail-closed OBS pipeline:** stock PaddleOCR v5 + our distilled `screen-redact-32m` model + native C++ OBS plugin (`200 ms` watchdog that drops to black if anything stalls).
